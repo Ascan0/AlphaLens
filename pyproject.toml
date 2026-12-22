@@ -18,6 +18,8 @@ dependencies = [
     "rich>=13.0.0,<15.0.0",
     "questionary>=2.0.0,<3.0.0",
     "sqlalchemy>=2.0.50",
+    "baostock>=0.9.4,<0.10",
+    "requests>=2.32,<3",
 ]
 
 [tool.setuptools.packages.find]

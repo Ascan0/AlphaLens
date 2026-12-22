@@ -3,7 +3,7 @@ set -eu
 cd "$(dirname "$0")"
 export PATH="$HOME/.local/bin:/opt/homebrew/bin:$PATH"
 export MPLBACKEND=Agg
-if [ ! -x .venv/bin/python ] || ! .venv/bin/python -c 'import fastapi, sklearn, uvicorn' 2>/dev/null; then
+if [ ! -x .venv/bin/python ] || ! .venv/bin/python -c 'import fastapi, sklearn, uvicorn, baostock' 2>/dev/null; then
   uv sync --frozen --python 3.11 --extra web --extra ml
 fi
 for libs in "$PWD"/.venv/lib/python*/site-packages/sklearn/.dylibs; do

@@ -35,6 +35,7 @@ export type Version = {
   snapshot: string
 }
 export type Quote = {
+  name?: string
   code: string
   price: number
   score: number
@@ -122,7 +123,21 @@ export type Report = {
   delta: number | null
   pairs: number
 }
+export type Feed = {
+  start: string
+  end: string
+  rows: number
+  prices: string
+  calendar: string
+  constituents?: string
+  latest: number
+  coverage: Record<string, number>
+  spot_matches?: number
+  bao_matches?: number
+  warnings: string[]
+}
 export type Library = {
+  feeds?: Record<string, Feed>
   model: boolean
   fields: Record<string, string>
   versions: Version[]
@@ -149,6 +164,8 @@ export type Signals = {
   }[]
 }
 export type Dataset = {
+  names?: Record<string, string>
+  feed?: Feed
   available?: number
   fields?: string[]
   codes: string[]

@@ -1,3 +1,4 @@
+import { labels } from './Sources'
 import { useState } from 'react'
 import {
   Account,
@@ -236,7 +237,7 @@ export function Paper({
         </span>
       </div>
       <p className="muted">
-        {d.source === 'demo' ? '合成回放' : '本地行情'}　{d.date}　版本 {v.id}
+        {labels[d.source]}　{d.date}　版本 {v.id}
         　每 {v.plan.interval} 日调仓
       </p>
       <div className="metrics">

@@ -3,6 +3,9 @@
 import json
 import os
 import sqlite3
+import subprocess
+import sys
+import threading
 import uuid
 from contextlib import closing, contextmanager
 from datetime import datetime
@@ -15,6 +18,7 @@ from pydantic import Field
 
 from agent.llm import get_llm_config
 from lens.engine import rank, scan
+from lens.feed_sync import LABELS, ROOT, summary
 from lens.ledger import Ledger, compare, fresh, reconcile, research, step
 from lens.market import market
 from lens.rules import FIELDS, Intent, Strategy, Strict, TradePlan, interpret
@@ -32,7 +36,7 @@ def guard(request: Request):
 
 
 router = APIRouter(prefix="/api/lens", dependencies=[Depends(guard)])
-Source = Literal["demo", "local"]
+Source = Literal["demo", "local", "hs300", "ashare", "tushare"]
 
 
 @contextmanager
@@ -77,13 +81,21 @@ def library():
             accounts.append(item)
         elif kind == "version":
             versions.append(item)
-    return dict(versions=versions, accounts=accounts, model=bool(get_llm_config()["api_key"]), fields=FIELDS)
+    return dict(
+        versions=versions, accounts=accounts, model=bool(get_llm_config()["api_key"]), fields=FIELDS, feeds=feed_list()
+    )
+
+
+def feed_list():
+    return {k: info for k in LABELS if (info := summary(k)) is not None}
 
 
 def panel(source):
     try:
         return market(source, api.db_path)
     except (OSError, sqlite3.Error, ValueError) as e:
+        if source in LABELS:
+            raise HTTPException(422, "该行情库尚未就绪，请先在数据与模型中同步") from e
         raise HTTPException(422, "行情不可用，请确认已导入完整的 stock_analysis 日线库") from e
 
 
@@ -100,6 +112,8 @@ def info(source: Source):
         codes=m.codes,
         available=int(m.valid[latest(m)].sum()),
         fields=list(m.data),
+        names=m.names,
+        feed=m.info,
     )
 
 
@@ -234,7 +248,9 @@ def start(req: Start):
     m, t = checked(job)
     if t != latest(m):
         raise HTTPException(409, "历史观察日不能启动模拟，请选择最新行情")
-    if job.source == "local" and not in_window(job.asof):
+    if job.source == "hs300" and m.info and m.info["latest"] < 300:
+        raise HTTPException(409, "当前成分股日线不完整，暂停启动新账户")
+    if job.source != "demo" and not in_window(job.asof):
         raise HTTPException(409, "仅允许在行情当日收盘后至次日 09 时前启动本地模拟")
     account = f"paper-{req.nonce}"
     data = fresh(m, t, job.plan)
@@ -283,7 +299,7 @@ def mutate(d, r, m, p, s):
     if action == "resume" and d["state"] == "paused":
         if d.get("audit_error"):
             raise ValueError("账目未核平，请先核对成交明细并修复账本")
-        if m.source == "local":
+        if m.source != "demo":
             if not in_window(m.at(latest(m))):
                 raise ValueError("请在最新行情收盘后恢复")
             d["date"] = m.at(latest(m))
@@ -303,7 +319,7 @@ def mutate(d, r, m, p, s):
     if d["state"] == "paused" and action == "mark" and not d.get("audit_error"):
         t = m.point(d["date"]) + 1
         if t >= len(m.dates) or (
-            m.source == "local" and m.at(t) > datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+            m.source != "demo" and m.at(t) > datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
         ):
             raise ValueError("等待下一交易日")
         for account in (d, d.get("shadow")):
@@ -318,12 +334,14 @@ def mutate(d, r, m, p, s):
         raise ValueError("请先恢复账户")
     t = m.point(d["date"])
     if action == "step":
-        if m.source == "local" and t + 1 < len(m.dates):
+        if m.source != "demo" and t + 1 < len(m.dates):
             now = datetime.now(ZoneInfo("Asia/Shanghai"))
             if m.at(t + 1) > now.date().isoformat() or (m.at(t + 1) == now.date().isoformat() and now.hour < 15):
                 raise ValueError("等待交易日收盘")
         if t + 1 >= len(m.dates):
             raise ValueError("等待下一个完整交易日行情")
+        if m.source == "hs300" and m.info and m.info["latest"] < 300:
+            raise ValueError("成分股日线不完整，暂停模拟撮合")
         mirror = d.get("shadow")
         if not reconcile(d, p.cash) or (mirror and not reconcile(mirror, p.cash)):
             d.update(state="paused", audit_error=True)
@@ -336,7 +354,7 @@ def mutate(d, r, m, p, s):
         if not reconcile(d, p.cash) or (mirror and not reconcile(mirror, p.cash)):
             d.update(state="paused", audit_error=True)
         return
-    if m.source == "local" and (latest(m) != t or not in_window(d["date"])):
+    if m.source != "demo" and (latest(m) != t or not in_window(d["date"])):
         raise ValueError("该批次已过审批时间，请先同步交易日")
     if action in ("approve", "reject"):
         for order in d["pending"]:
@@ -400,10 +418,10 @@ def sync_paper():
     with store() as db:
         accounts = [json.loads(x[0]) for x in db.execute("SELECT body FROM records WHERE kind='account'")]
     for d in accounts:
-        if d["source"] != "local" or d["state"] != "active" or d["mode"] != "auto":
+        if d["source"] == "demo" or d["state"] != "active" or d["mode"] != "auto":
             continue
         try:
-            m = panel("local")
+            m = panel(d["source"])
             if d["date"] >= m.at(latest(m)) or not in_window(m.at(latest(m))):
                 continue
             if m.point(d["date"]) + 1 != latest(m):
@@ -500,7 +518,7 @@ def switch(req: Switch):
         m = panel(d["source"])
         try:
             t = m.point(d["date"])
-            if new["asof"] > d["date"] or (d["source"] == "local" and t != latest(m)):
+            if new["asof"] > d["date"] or (d["source"] != "demo" and t != latest(m)):
                 raise ValueError("请同步到策略观察日之后再切换")
             plan = TradePlan.model_validate(new["plan"])
             targets = Ledger(d).targets(m, t, Strategy.model_validate(new["strategy"]), plan)
@@ -540,3 +558,52 @@ def forward(req: Version):
             return json.loads(prior[0])["report"]
         put(db, "forward", dict(id="forward-" + req.version, report=result))
     return result
+
+
+_feed_lock = threading.Lock()
+_feed_job = {"state": "idle", "message": "", "pool": ""}
+
+
+class SyncRequest(Strict):
+    pool: Literal["hs300", "ashare", "tushare"]
+
+
+def _run_feed(pool):
+    state = "error"
+    message = "同步失败，旧快照未更改"
+    try:
+        with subprocess.Popen(
+            [sys.executable, "-m", "src.lens.feed_sync", "--pool", pool],
+            cwd=ROOT,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        ) as child:
+            for line in child.stdout:
+                if line.startswith("PROGRESS "):
+                    with _feed_lock:
+                        _feed_job["message"] = line[9:].strip()
+                elif line.startswith("ERROR "):
+                    message = line[6:].strip()
+            if child.wait() == 0:
+                state = "done"
+                message = "已更新 " + LABELS[pool] + "，可载入新行情"
+    finally:
+        with _feed_lock:
+            _feed_job.update(state=state, message=message)
+
+
+@router.get("/feeds")
+def feeds():
+    with _feed_lock:
+        return dict(**_feed_job, feeds=feed_list())
+
+
+@router.post("/feeds")
+def refresh(req: SyncRequest):
+    with _feed_lock:
+        if _feed_job["state"] == "busy":
+            raise HTTPException(409, "已有行情任务在运行")
+        _feed_job.update(state="busy", pool=req.pool, message="正在连接数据源")
+        threading.Thread(target=_run_feed, args=(req.pool,), daemon=True).start()
+        return dict(**_feed_job, feeds=feed_list())

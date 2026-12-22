@@ -1,3 +1,4 @@
+import { Sources, labels } from './Sources'
 import { useEffect, useState } from 'react'
 import {
   Account,
@@ -363,7 +364,18 @@ export function Workspace({ open }: { open: (s: string) => void }) {
         await restore(record)
         if ([1, 2, 3].includes(Number(step))) show(+step)
         focus(accountId || '')
-      } else await loadData('demo')
+      } else {
+        const preferred = readLocal<string>('source', '')
+        const sourceId =
+          preferred === 'demo' ||
+          preferred === 'local' ||
+          data.feeds?.[preferred]
+            ? preferred
+            : data.feeds?.hs300
+              ? 'hs300'
+              : 'demo'
+        await loadData(sourceId)
+      }
     })
     return () => window.removeEventListener('hashchange', refreshModel)
   }, [])
@@ -594,8 +606,10 @@ export function Workspace({ open }: { open: (s: string) => void }) {
       ? r.days + ' 日 '
       : '') + (lib.fields[r.metric] || r.metric)
   const rows = scan
-    ? (exclude ? scan.excluded : scan.matches).filter((q) =>
-        q.code.includes(query.trim().toUpperCase()),
+    ? (exclude ? scan.excluded : scan.matches).filter(
+        (q) =>
+          q.code.includes(query.trim().toUpperCase()) ||
+          q.name?.includes(query.trim()),
       )
     : []
   function example(code: string, day: string, like: boolean) {
@@ -730,6 +744,18 @@ export function Workspace({ open }: { open: (s: string) => void }) {
       </div>
     </div>
   )
+  const switchMarket = (src: string) =>
+    void lock('切换行情', async () => {
+      await loadData(src)
+      persist('source', src)
+      if (src !== source) {
+        setS({ ...s, cases: [] })
+        setPast([])
+        fork(undefined)
+      }
+      resetResult()
+      show(6)
+    })
   const configuration = (
     <div className="settings">
       <label>
@@ -737,19 +763,19 @@ export function Workspace({ open }: { open: (s: string) => void }) {
         <select
           aria-label="数据源"
           value={source}
-          onChange={(e) => {
-            const src = e.target.value
-            void lock('切换行情', async () => {
-              await loadData(src)
-              setS({ ...s, cases: [] })
-              setPast([])
-              resetResult()
-              show(6)
-            })
-          }}
+          onChange={(e) => switchMarket(e.target.value)}
         >
-          <option value="demo">合成演示</option>
-          <option value="local">本地日线库</option>
+          {Object.entries(labels).map(([id, name]) => (
+            <option
+              key={id}
+              value={id}
+              disabled={
+                !['demo', 'local', source].includes(id) && !lib.feeds?.[id]
+              }
+            >
+              {name}
+            </option>
+          ))}
         </select>
       </label>
       <label>
@@ -853,7 +879,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
             <span className="mock">模拟交易</span>
             <button className="feed" onClick={() => show(6)}>
               <Database />
-              {source === 'demo' ? '合成演示' : '本地行情'}
+              {labels[source]}
               <span> · {when}</span>
             </button>
             <button
@@ -985,9 +1011,8 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                   <div>
                     <h3>{v.name}</h3>
                     <p className="muted">
-                      {v.source === 'demo' ? '合成' : '本地'} · {v.asof} ·{' '}
-                      {v.strategy.rules.length} 条条件 ·{' '}
-                      {v.strategy.cases.length} 个案例 · {v.id}
+                      {labels[v.source]} · {v.asof} · {v.strategy.rules.length}{' '}
+                      条条件 · {v.strategy.cases.length} 个案例 · {v.id}
                     </p>
                     {v.parent && (
                       <span className="muted">基于版本 {v.parent}</span>
@@ -1011,8 +1036,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                 <div className="libraryRow" key={i}>
                   <strong>{q.code}</strong>
                   <span>
-                    {q.source === 'demo' ? '合成' : '本地'} · {q.date} ·{' '}
-                    {q.price} 元
+                    {labels[q.source]} · {q.date} · {q.price} 元
                   </span>
                   <div className="row">
                     <button
@@ -1049,6 +1073,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                 {ds.dates[0]} 至 {last(ds.dates)} · 共 {ds.dates.length}{' '}
                 个交易日 · 最新日线有效 {ds.available} / {ds.codes.length} 只
               </p>
+              <Sources source={source} ds={ds} load={switchMarket} />
               <details>
                 <summary>数据字段与接入说明</summary>
                 <p>{ds.fields?.join('、')}</p>
@@ -1389,7 +1414,9 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                         />
                         <datalist id="codes">
                           {ds.codes.map((k) => (
-                            <option key={k}>{k}</option>
+                            <option key={k} value={k}>
+                              {ds.names?.[k] || k}
+                            </option>
                           ))}
                         </datalist>
                         <input
@@ -1866,7 +1893,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                       <Search />
                       <input
                         aria-label="筛选代码"
-                        placeholder="按股票代码查找"
+                        placeholder="按名称或股票代码查找"
                         value={query}
                         onChange={(e) => {
                           search(e.target.value)
@@ -1977,6 +2004,14 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                 )}
                 {tab === 2 && saved && (
                   <>
+                    {ds.feed && (
+                      <p className="note">
+                        使用未复权日线，分红送转可能影响收益。
+                        {source === 'hs300'
+                          ? '当前成分股回看历史存在幸存者偏差。'
+                          : ''}
+                      </p>
+                    )}
                     <h2>入选后表现如何？</h2>
                     <p className="muted">
                       每 {p.interval} 个交易日取前 {s.count} 只，观察{' '}
@@ -2362,7 +2397,15 @@ function QuoteRow({
         </td>
         <td>
           <button onClick={() => inspect(detail === q.code ? '' : q.code)}>
-            {q.code} ⌄
+            {q.name ? (
+              <span>
+                {q.name}
+                <br />
+                <small>{q.code} ⌄</small>
+              </span>
+            ) : (
+              q.code + ' ⌄'
+            )}
           </button>
         </td>
         <td>

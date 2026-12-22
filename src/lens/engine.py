@@ -56,7 +56,7 @@ def tradable(m, t, buy):
     if name in m.data:
         limit = m.data[name][t]
     else:
-        rates = np.array([_limit_pct(c) for c in m.codes])
+        rates = np.array([0.2 if c.startswith(("301", "302")) else _limit_pct(c) for c in m.codes])
         limit = np.round(m.marks[t - 1] * (1 + rates if buy else 1 - rates), 2)
     return m.valid[t] & ((p < limit) if buy else (p > limit))
 
@@ -254,6 +254,7 @@ def scan(m, t, s, plan):
 
         return dict(
             code=m.codes[i],
+            name=m.names.get(m.codes[i]),
             case=case,
             price=val(m.prices[t, i]),
             score=val(score[i]),

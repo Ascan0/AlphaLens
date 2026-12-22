@@ -164,6 +164,9 @@ def first_signal(m, end, s, p, days):
     start = max(start, max((r.days for r in s.rules if r.metric in ("return", "ma", "range", "draw")), default=0))
     if s.rank == "model":
         start = max(start, 120, 25 + 5 * p.interval)
+    for key in {rule.metric for rule in s.rules} & {"pe", "cap", "roe", "turnover_rate", "rsi"}:
+        if key not in m.data or not np.all(np.isfinite(m.data[key][start : end + 1 : p.interval]).any(axis=1)):
+            raise ValueError(f"所选区间缺少 {key} 的历史数据，不能用最新数值回填。请更换数据源或移除此条件。")
     return start
 
 

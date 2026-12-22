@@ -1,6 +1,7 @@
 """One immutable daily panel per data revision. Rows are sessions, columns are securities."""
 
 import hashlib
+import json
 import os
 import sqlite3
 from contextlib import closing
@@ -68,6 +69,8 @@ class Market:
     def __init__(self, df, source):
         df = validate(df).set_index(["date", "code"]).sort_index()
         self.source = source
+        self.names = {}
+        self.info = None
         self.dates = sorted(df.index.unique(level="date"))
         self.codes = sorted(df.index.unique(level="code"))
         self.data = {k: df[k].unstack().to_numpy(dtype=float) for k in BASE + OPTIONAL if k in df}
@@ -100,7 +103,7 @@ class Market:
 
 
 @lru_cache(maxsize=2)
-def _read(path, version):
+def _read(path, version, source="local"):
     if not path:
         return Market(sample(), "demo")
     with closing(sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True)) as db:
@@ -112,14 +115,23 @@ def _read(path, version):
             f"SELECT {chosen} FROM stock_analysis WHERE date IN (SELECT DISTINCT date FROM stock_analysis ORDER BY date DESC LIMIT 1500)",
             db,
         )
-    return Market(df, "local")
+        result = Market(df, source)
+        if source != "local":
+            result.names = dict(db.execute("SELECT code,name FROM symbols"))
+            result.info = json.loads(db.execute("SELECT body FROM feed_info").fetchone()[0])
+        return result
 
 
 def market(source, path):
     if source == "demo":
         return _read("", 0)
-    file = Path(os.getenv("ALPHALENS_DB") or path).resolve()
+    if source != "local":
+        from .feed_sync import database
+
+        file = database(source)
+    else:
+        file = Path(os.getenv("ALPHALENS_DB") or path).resolve()
     if not file.is_file():
         raise ValueError("未找到本地行情，请先导入或选择合成演示")
     wal = Path(str(file) + "-wal")
-    return _read(str(file), (file.stat().st_mtime_ns, wal.stat().st_mtime_ns if wal.exists() else 0))
+    return _read(str(file), (file.stat().st_mtime_ns, wal.stat().st_mtime_ns if wal.exists() else 0), source)

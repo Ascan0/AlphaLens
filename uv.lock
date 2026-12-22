@@ -16,17 +16,17 @@ resolution-markers = [
     "python_full_version < '3.11.5'",
 ]
 dependencies = [
-    { name = "beautifulsoup4", marker = "python_full_version < '3.11.5'" },
-    { name = "curl-cffi", marker = "python_full_version < '3.11.5'" },
-    { name = "html5lib", marker = "python_full_version < '3.11.5'" },
-    { name = "lxml", marker = "python_full_version < '3.11.5'" },
-    { name = "mini-racer", marker = "python_full_version < '3.11.5'" },
-    { name = "openpyxl", marker = "python_full_version < '3.11.5'" },
-    { name = "pandas", marker = "python_full_version < '3.11.5'" },
-    { name = "requests", marker = "python_full_version < '3.11.5'" },
-    { name = "tqdm", marker = "python_full_version < '3.11.5'" },
-    { name = "urllib3", marker = "python_full_version < '3.11.5'" },
-    { name = "xlrd", marker = "python_full_version < '3.11.5'" },
+    { name = "beautifulsoup4" },
+    { name = "curl-cffi" },
+    { name = "html5lib" },
+    { name = "lxml" },
+    { name = "mini-racer" },
+    { name = "openpyxl" },
+    { name = "pandas" },
+    { name = "requests" },
+    { name = "tqdm" },
+    { name = "urllib3" },
+    { name = "xlrd" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/a0/c7/809d8a77229999d4adcb957bc5c50cf0a767dc015d6dd7f67cf4623d5332/akshare-1.20.39.tar.gz", hash = "sha256:30f63425f1a310cf6374d786a3cb09eada65f0edf99713bd7cc90cced7d2c209", size = 981195, upload-time = "2026-11-13T05:39:15.258Z" }
 wheels = [
@@ -43,17 +43,17 @@ resolution-markers = [
     "python_full_version >= '3.11.5' and python_full_version < '3.12'",
 ]
 dependencies = [
-    { name = "beautifulsoup4", marker = "python_full_version >= '3.11.5'" },
-    { name = "curl-cffi", marker = "python_full_version >= '3.11.5'" },
-    { name = "html5lib", marker = "python_full_version >= '3.11.5'" },
-    { name = "lxml", marker = "python_full_version >= '3.11.5'" },
-    { name = "mini-racer", marker = "python_full_version >= '3.11.5'" },
-    { name = "openpyxl", marker = "python_full_version >= '3.11.5'" },
-    { name = "pandas", marker = "python_full_version >= '3.11.5'" },
-    { name = "requests", marker = "python_full_version >= '3.11.5'" },
-    { name = "tqdm", marker = "python_full_version >= '3.11.5'" },
-    { name = "urllib3", marker = "python_full_version >= '3.11.5'" },
-    { name = "xlrd", marker = "python_full_version >= '3.11.5'" },
+    { name = "beautifulsoup4" },
+    { name = "curl-cffi" },
+    { name = "html5lib" },
+    { name = "lxml" },
+    { name = "mini-racer" },
+    { name = "openpyxl" },
+    { name = "pandas" },
+    { name = "requests" },
+    { name = "tqdm" },
+    { name = "urllib3" },
+    { name = "xlrd" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/ec/fe/b78e8baba897de3b3c43b6082fcbecb004023b5f1290026b8f6c227990ce/akshare-1.20.70.tar.gz", hash = "sha256:1da1b2b54ad2c97530474f32fcec1e23c771d5aea3a1c77b1d370a70423c4e6e", size = 998209, upload-time = "2026-11-25T08:28:19.046Z" }
 wheels = [
@@ -123,6 +123,18 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/42/e3/3f6184896072d070e8dcd9af04a2d8db8604432a89f080fa1f3f6341e7c1/arch-7.2.0-cp313-cp313-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:e4523f9357de7c8f064610cda669d3da411d879ca3db7fff5851ee3f9a55d9d6", size = 977859, upload-time = "2024-11-04T16:26:11.14Z" },
     { url = "https://files.pythonhosted.org/packages/21/24/3c12453b7568c9b3e7b8de0e3b4e650d13c99e34ae6ed49e5a804963476e/arch-7.2.0-cp313-cp313-musllinux_1_2_x86_64.whl", hash = "sha256:5d45fb7ddc8376e7e2b4037297f526da1d1dd75190cab9add01e1db7194b51ca", size = 985537, upload-time = "2024-11-04T16:26:13.301Z" },
     { url = "https://files.pythonhosted.org/packages/cf/05/7e118efd6a1e17274bd4b694d7a9ca2fa9e7ded7a0fc695924541a4882ba/arch-7.2.0-cp313-cp313-win_amd64.whl", hash = "sha256:7ea8a89e1f63222f28f49925e8d30886478161124d862dcc840e66e6bb986301", size = 925204, upload-time = "2024-11-04T16:03:28.759Z" },
+]
+
+[[package]]
+name = "baostock"
+version = "0.9.4"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pandas" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/66/61/8ad575eb83d4b22852a922e669bc13c9723675343e885b0040ab11a6a321/baostock-0.9.4.tar.gz", hash = "sha256:54dd26ec53100da02dcd47a21fc487ed5b2e12a4124af7961143d8ca0bc682e9", size = 28131, upload-time = "2026-09-21T09:52:05.831Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/56/df/6984deaa036cc3467f85411d01a48018eb86ed7477e74f33aa5b012ace05/baostock-0.9.4-py3-none-any.whl", hash = "sha256:0bf71c6069ab5890ff3596632f9c3f8f1fbc6bfcac582c2f9d6a5c11ab2cfaf8", size = 52424, upload-time = "2026-09-21T09:52:04.263Z" },
 ]
 
 [[package]]
@@ -312,7 +324,7 @@ resolution-markers = [
     "python_full_version < '3.11.5'",
 ]
 dependencies = [
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" } },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/58/01/1253e6698a07380cd31a736d248a3f2a50a7c88779a1813da27503cadc2a/contourpy-1.3.3.tar.gz", hash = "sha256:083e12155b210502d0bca491432bb04d56dc3432f95a979b429f2848c3dbe880", size = 13466174, upload-time = "2025-07-26T12:03:12.549Z" }
 wheels = [
@@ -376,7 +388,7 @@ resolution-markers = [
     "python_full_version == '3.12.*'",
 ]
 dependencies = [
-    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" } },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/83/5a/a55177dd22553a277388e8a1b3220e92de91bacb28356cdc73caa240121d/contourpy-1.4.0.tar.gz", hash = "sha256:20156f5a1ac4f8ce02656e39a61e82164a3d359796dc8026f75b062783d500e1", size = 13323726, upload-time = "2026-09-11T19:05:05.808Z" }
 wheels = [
@@ -1485,7 +1497,7 @@ resolution-markers = [
     "python_full_version < '3.11.5'",
 ]
 dependencies = [
-    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" } },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7a/97/5a3609c4f8d58b039179648e62dd220f89864f56f7357f5d4f45c29eb2cc/scipy-1.17.1.tar.gz", hash = "sha256:95d8e012d8cb8816c226aef832200b1d45109ed4464303e997c5b13122b297c0", size = 30573822, upload-time = "2026-02-23T00:26:24.851Z" }
 wheels = [
@@ -1540,7 +1552,7 @@ resolution-markers = [
     "python_full_version == '3.12.*'",
 ]
 dependencies = [
-    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" } },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/7e/74/66de6258867beb2ef08f35f9f2ac017a52cacd5081714d239ff1a442d458/scipy-1.18.1.tar.gz", hash = "sha256:52c4b7422442aba924d03ad4019852b08a92e64ea187b933135687bfe2747307", size = 30781235, upload-time = "2026-08-21T23:28:50.599Z" }
 wheels = [
@@ -1701,6 +1713,7 @@ source = { editable = "." }
 dependencies = [
     { name = "akshare", version = "1.20.39", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5'" },
     { name = "akshare", version = "1.20.70", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5'" },
+    { name = "baostock" },
     { name = "matplotlib" },
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -1708,6 +1721,7 @@ dependencies = [
     { name = "pydantic" },
     { name = "pyyaml" },
     { name = "questionary" },
+    { name = "requests" },
     { name = "rich" },
     { name = "sqlalchemy" },
 ]
@@ -1733,6 +1747,7 @@ web = [
 requires-dist = [
     { name = "akshare", specifier = ">=1.10.0,<2.0.0" },
     { name = "arch", marker = "extra == 'ml'", specifier = ">=6.0.0,<8.0.0" },
+    { name = "baostock", specifier = ">=0.9.4,<0.10" },
     { name = "fastapi", marker = "extra == 'web'", specifier = ">=0.100.0" },
     { name = "httpx", marker = "extra == 'dev'", specifier = ">=0.27.0" },
     { name = "lightgbm", marker = "extra == 'ml'", specifier = ">=4.0.0,<5.0.0" },
@@ -1744,6 +1759,7 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=4.0" },
     { name = "pyyaml", specifier = ">=6.0.0" },
     { name = "questionary", specifier = ">=2.0.0,<3.0.0" },
+    { name = "requests", specifier = ">=2.32,<3" },
     { name = "rich", specifier = ">=13.0.0,<15.0.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = "==0.15.17" },
     { name = "scikit-learn", marker = "extra == 'ml'", specifier = ">=1.3.0,<2.0.0" },
