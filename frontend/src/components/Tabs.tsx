@@ -6,6 +6,7 @@ interface TabsProps {
 }
 
 const tabs = [
+  { id: "lens", label: "AlphaLens 工作台" },
   { id: 'agent', label: '🤖 AI 选股' },
   { id: 'stocks', label: '📋 股票数据' },
   { id: 'scan', label: '🔍 信号扫描' },

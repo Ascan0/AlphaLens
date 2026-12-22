@@ -1,4 +1,5 @@
 import { FC, useState, useEffect } from 'react'
+import { Workspace } from '@/lens/Workspace'
 import { Header } from '@/components/Header'
 import { StatsBar } from '@/components/StatsBar'
 import { Tabs } from '@/components/Tabs'
@@ -18,19 +19,19 @@ import { api } from '@/services/api'
 import type { Stats } from '@/types'
 
 const STORAGE_KEY = 'stock-analyzer:activeTab'
-const ALL_TABS = ['agent', 'stocks', 'scan', 'paper', 'market', 'backtest', 'portfolio', 'sector', 'ml', 'dict', 'settings']
+const ALL_TABS = ['lens', 'agent', 'stocks', 'scan', 'paper', 'market', 'backtest', 'portfolio', 'sector', 'ml', 'dict', 'settings']
 
 const App: FC = () => {
   const [activeTab, setActiveTab] = useState<string>(() => {
     const saved = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null
     const hash = typeof window !== 'undefined' ? window.location.hash.replace(/^#\/?/, '') : ''
     if (hash && ALL_TABS.includes(hash)) return hash
-    return saved && ALL_TABS.includes(saved) ? saved : 'agent'
+    return saved && ALL_TABS.includes(saved) ? saved : 'lens'
   })
   // 已访问过的 Tab 集合: 首次进入才挂载并触发加载, 之后保持挂载不丢数据。
   // 首屏只挂载 agent(AI 选股), 其余 Tab 的预热请求推迟到用户真正切入时。
   // 持久化的 activeTab 也视为已访问, 刷新后可直接渲染, 不会空白。
-  const [visited, setVisited] = useState<Set<string>>(() => new Set(['agent', activeTab]))
+  const [visited, setVisited] = useState<Set<string>>(() => new Set([activeTab]))
   const [stats, setStats] = useState<Stats | null>(null)
   const [demo, setDemo] = useState(false)
 
@@ -87,6 +88,7 @@ const App: FC = () => {
 
   // 所有 Panel 常驻挂载，切 tab 仅切换显隐，避免组件卸载丢失已加载数据
   const panels = [
+    { id: 'lens', node: <Workspace open={switchTab} /> },
     { id: 'agent', node: <AgentPanel /> },
     { id: 'stocks', node: <StocksPanel /> },
     { id: 'scan', node: <ScanPanel /> },
@@ -103,7 +105,7 @@ const App: FC = () => {
 
   return (
     <div className="min-h-screen bg-gray-50">
-      <Header />
+      {activeTab !== 'lens' && <Header />}
       {demo && (
         <div className="bg-amber-50 border-y border-amber-200 text-amber-800 text-sm">
           <div className="max-w-7xl mx-auto px-5 py-2">
@@ -111,9 +113,8 @@ const App: FC = () => {
           </div>
         </div>
       )}
-      <div className="max-w-7xl mx-auto px-5">
-        <StatsBar stats={stats} />
-        <Tabs activeTab={activeTab} onTabChange={switchTab} />
+      <div className={activeTab === "lens" ? "" : "max-w-7xl mx-auto px-5"}>
+        {activeTab !== "lens" && <><StatsBar stats={stats} /><Tabs activeTab={activeTab} onTabChange={switchTab} /></>}
         {panels.map(({ id, node }) => {
           const visible = activeTab === id
           const mounted = visible || visited.has(id)
@@ -124,9 +125,9 @@ const App: FC = () => {
             </div>
           )
         })}
-        <footer className="text-center py-5 text-gray-400 text-xs mt-10">
+        {activeTab!=="lens" && <footer className="text-center py-5 text-gray-400 text-xs mt-10">
           Stock Analyzer v1.0 | Powered by React + Vite + ECharts
-        </footer>
+        </footer>}
       </div>
     </div>
   )

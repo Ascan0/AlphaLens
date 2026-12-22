@@ -129,3 +129,8 @@ replace_print.py
 .workbuddy/
 .serena
 output/logs/
+
+# AlphaLens private state
+data/alphalens*
+investkit_utils/data/*.db*
+investkit_utils/data/cache/

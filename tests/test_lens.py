@@ -1,0 +1,239 @@
+"""End-to-end tests of the AlphaLens contract, without keys or live prices."""
+
+from uuid import uuid4
+
+import numpy as np
+import pytest
+from fastapi.testclient import TestClient
+
+from lens.engine import feature, scan, select
+from lens.import_quotes import save
+from lens.ledger import compare
+from lens.market import Market, market, sample
+from lens.rules import Case, Intent, Rule, Strategy, TradePlan, conflicts, interpret
+from src.web.api import app
+from src.web.routers import lens
+
+
+@pytest.fixture(scope="module")
+def panel():
+    return Market(sample(), "demo")
+
+
+@pytest.fixture
+def client(monkeypatch, tmp_path):
+    monkeypatch.setenv("ALPHALENS_STATE", str(tmp_path / "state.db"))
+    monkeypatch.delenv("DEMO_READONLY", raising=False)
+    return TestClient(app, headers={"X-Lens": "1"}, client=("127.0.0.1", 43000))
+
+
+def strategy():
+    r = interpret(Intent(text="横盘很久、最近放量、还没大涨的股票，不要已经突破的", current=Strategy()))
+    assert not r.unresolved
+    return Strategy(rules=r.rules)
+
+
+def job(panel):
+    return dict(
+        asof=panel.at(430),
+        source="demo",
+        name="测试",
+        snapshot=panel.sid,
+        strategy=strategy().model_dump(mode="json"),
+        plan=TradePlan().model_dump(),
+    )
+
+
+def test_intent():
+    s = strategy()
+    assert [r.op for r in s.rules] == ["<=", ">=", "<", "<="]
+    for text in ["希望找到主力吸筹", "低估值或高增长", "明天一定涨", "温和放量", "只改为90日"]:
+        assert interpret(Intent(text=text, current=s)).unresolved
+    edited = interpret(Intent(text="只把横盘窗口改为90个交易日", current=s))
+    assert edited.rules[0].days == 90 and edited.rules[1:] == s.rules[1:]
+    r = interpret(Intent(text="市值大于100亿且市值低于50亿", current=Strategy()))
+    assert conflicts(Strategy(rules=r.rules))
+    r = interpret(Intent(text="市盈率低于20，ROE大于15%", current=Strategy()))
+    assert [(v.metric, v.value) for v in r.rules] == [("pe", 20), ("roe", 15)]
+
+
+def test_model_schema(client, monkeypatch):
+    from agent import llm
+
+    args = {"current": {}, "text": "量价", "use_model": True}
+    monkeypatch.setattr(llm, "chat_json", lambda _: dict(rules=[], notes=[], unresolved=[], code="invalid"))
+    assert client.post("/api/lens/interpret", json=args).status_code == 422
+    monkeypatch.setattr(
+        llm,
+        "chat_json",
+        lambda _: dict(rules=[{"metric": "volume", "op": ">=", "value": 1.5}], notes=["量比"], unresolved=[]),
+    )
+    assert client.post("/api/lens/interpret", json=args).json()["rules"][0]["value"] == 1.5
+
+
+def test_boundary_and_windows(panel):
+    t = 430
+    v = panel.data["volume"]
+    assert np.allclose(feature(panel, t, "volume"), v[t - 2 : t + 1].mean(0) / v[t - 22 : t - 2].mean(0))
+    assert np.allclose(feature(panel, t, "high"), panel.prices[t] / panel.data["high"][t - 20 : t].max(0))
+    val = round(float(feature(panel, t, "return", 10)[0]), 9)
+    s = Strategy(rules=[Rule(metric="return", days=10, op="<", value=val)])
+    assert "D001" not in [r["code"] for r in scan(panel, t, s, TradePlan())["matches"]]
+    s.rules[0].op = "<="
+    assert "D001" in [r["code"] for r in scan(panel, t, s, TradePlan())["matches"]]
+
+
+@pytest.mark.parametrize("variant", ["model", "cases", "base"])
+def test_temporal_isolation_and_export(panel, variant):
+    frame = sample()
+    s = strategy()
+    if variant == "cases":
+        s.cases = [Case(code="D001", day=panel.at(120), like=True), Case(code="D003", day=panel.at(150), like=False)]
+    if variant == "model":
+        s.rank = "model"
+    ref = scan(panel, 430, s, TradePlan())
+    assert ref["matches"]
+    if variant == "model":
+        assert ref["trained"] >= 30
+    if variant == "cases":
+        assert len(ref["pair"]) == 2
+    frame.loc[frame.date > panel.at(430), "volume"] *= 100
+    assert ref["matches"] == scan(Market(frame, "demo"), 430, s, TradePlan())["matches"]
+    assert (
+        ref["matches"]
+        == select(frame[frame.date <= panel.at(430)], s.model_dump(), TradePlan().model_dump())["matches"]
+    )
+    report = compare(panel, 430, s, TradePlan(), 230)
+    assert report["pairs"] > 0
+    assert all(o["signal"] < o["date"] for o in report["b"]["events"])
+    assert report["b"]["curve"][-1][0] == panel.at(430)
+
+
+def test_future_case(panel):
+    s = strategy()
+    s.cases = [Case(code="D001", day=panel.at(431), like=True)]
+    with pytest.raises(ValueError, match="之后"):
+        scan(panel, 430, s, TradePlan())
+
+
+def test_import_snapshot(tmp_path):
+    f = tmp_path / "prices.db"
+    frame = sample()
+    save(frame, f)
+    m = market("local", f)
+    assert m.codes[0] == "D001"
+    frame["volume"] *= 2
+    save(frame, f)
+    assert market("local", f).sid != m.sid
+    with pytest.raises(ValueError):
+        save(frame.drop(columns=["date"]), f)
+
+
+def test_access(panel, client):
+    assert TestClient(app).get("/api/lens/library").status_code == 403
+    assert client.post("/api/lens/screen", json={**job(panel), "snapshot": "old"}).status_code == 409
+    assert client.post("/api/lens/screen", json=job(panel), headers={"sec-fetch-site": "cross-site"}).status_code == 403
+
+
+def opened(client, panel, mode):
+    r = client.post("/api/lens/screen", json=job(panel))
+    assert r.status_code == 200, r.text
+    version = r.json()["version"]["id"]
+    body = {"version": version, "mode": mode, "nonce": str(uuid4()), "confirmed": True}
+    account = client.post("/api/lens/start", json=body).json()
+    assert client.post("/api/lens/start", json=body).json() == account
+    return account
+
+
+def push(client, a, action, **kwargs):
+    return client.post("/api/lens/account", json=dict(action=action, id=a["id"], rev=a["rev"], **kwargs))
+
+
+def test_review(client, panel):
+    a = opened(client, panel, "review")
+    code = a["pending"][0]["code"]
+    b = push(client, a, "approve", codes=[code]).json()
+    assert not b["positions"] and push(client, a, "step").status_code == 409
+    c = push(client, b, "step").json()
+    assert list(c["positions"]) == [code] and c["cash"] >= 0
+    assert all(o["status"] == "未批准" for o in c["events"] if o["code"] != code)
+    paused = push(client, c, "pause").json()
+    assert push(client, paused, "step").status_code == 422
+    stopped = push(client, paused, "stop").json()
+    assert push(client, stopped, "resume").status_code == 422
+
+
+def test_manual(client, panel):
+    a = opened(client, panel, "manual")
+    assert not a["pending"]
+    assert push(client, a, "order", side="sell", codes=["D001"]).status_code == 422
+    b = push(client, a, "order", codes=["D001"], shares=100000).json()
+    c = push(client, b, "step").json()
+    assert c["events"][0]["status"] == "部分成交" and c["cash"] >= 0
+
+
+def test_auto_parity(client, panel):
+    a = opened(client, panel, "auto")
+    b = push(client, a, "step").json()
+    assert b["date"] == panel.at(431)
+    report = compare(panel, 460, strategy(), TradePlan(), 30)
+    assert b["curve"][1] == report["b"]["curve"][1]
+    assert client.post("/api/lens/backtest", json=dict(version=a["version"])).status_code == 200
+    assert client.get("/api/lens/run/" + a["version"]).json()["report"]["b"]["picked"] > 0
+
+
+def test_blocked_fill(client, panel, monkeypatch):
+    m = Market(sample(), "demo")
+    monkeypatch.setattr(lens, "panel", lambda _: m)
+    a = opened(client, panel, "auto")
+    i = m.index[a["pending"][0]["code"]]
+    m.valid[431, i] = False
+    b = push(client, a, "step").json()
+    assert b["events"][0]["filled"] == 0
+    assert m.codes[i] not in b["positions"]
+
+
+def test_model_review_redaction(client, panel, monkeypatch):
+    import json
+
+    from agent import llm
+
+    a = opened(client, panel, "review")
+    obj = {"version": a["version"]}
+    assert client.post("/api/lens/backtest", json=obj).status_code == 200
+
+    def answer(messages):
+        data = json.loads(messages[-1]["content"])
+        assert len(data["simulation"]) == 1
+        assert "cash" not in data["simulation"][0]
+        assert a["id"] not in messages[-1]["content"]
+        return dict(findings=["观察样本有限"], hypothesis="降低换手", change="量比改为1.6倍")
+
+    monkeypatch.setattr(llm, "chat_json", answer)
+    assert client.post("/api/lens/diagnosis", json=obj).json()["findings"] == ["观察样本有限"]
+    assert client.get("/api/lens/library").json()["accounts"][0] == a
+
+
+def test_sync_only_authorized_accounts(panel, client, monkeypatch):
+    m = Market(sample().query("date <= @panel.dates[430]"), "local")
+    monkeypatch.setattr(lens, "panel", lambda _: m)
+    monkeypatch.setattr(lens, "in_window", lambda _: True)
+    req = {**job(panel), "source": "local", "snapshot": m.sid}
+    version = client.post("/api/lens/screen", json=req).json()["version"]["id"]
+    for mode in ["review", "auto"]:
+        r = client.post("/api/lens/start", json=dict(version=version, mode=mode, confirmed=True, nonce=str(uuid4())))
+        assert r.status_code == 200
+    m = Market(sample().query("date <= @panel.dates[431]"), "local")
+    lens.sync_paper()
+    lens.sync_paper()
+    for a in client.get("/api/lens/library").json()["accounts"]:
+        assert a["rev"] == int(a["mode"] == "auto")
+
+
+def test_self_exclusion(panel):
+    s = strategy()
+    target = scan(panel, 430, s, TradePlan())["matches"][0]["code"]
+    s.cases = [Case(code=target, day=panel.at(430), like=True)]
+    result = scan(panel, 430, s, TradePlan())
+    assert target not in [q["code"] for q in result["matches"]]
+    assert len(result["pair"]) == 2

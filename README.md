@@ -1,3 +1,7 @@
+# AlphaLens
+
+This fork adds a local workspace for screening stocks from natural language and historical examples, comparing backtests and running paper portfolios. See the [setup and data guide](docs/AlphaLens.md) in Chinese. The upstream documentation follows.
+
 # Stock Analyzer
 
 [![Python](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)

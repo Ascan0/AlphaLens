@@ -92,7 +92,20 @@ async def lifespan(app: FastAPI):
             missing_ok=True
         )
     threading.Thread(target=_warm_backtest_panel, name="warm-backtest-panel", daemon=True).start()
-    yield
+    cancel = threading.Event()
+
+    def monitor_paper():
+        while not cancel.wait(60):
+            try:
+                _lens_router.sync_paper()
+            except Exception:
+                logger.exception("同步本机模拟盘失败")
+
+    threading.Thread(target=monitor_paper, daemon=True).start()
+    try:
+        yield
+    finally:
+        cancel.set()
     logger.info("\n👋 服务器关闭")
 
 
@@ -377,12 +390,14 @@ async def get_update_status():
 # 路由装配: 各业务域 router 统一挂载 (导入放文件末尾, 保证 api 内部工具/全局状态已定义)
 from .routers import agent as _agent_router
 from .routers import data as _data_router
+from .routers import lens as _lens_router
 from .routers import market as _market_router
 from .routers import ml as _ml_router
 from .routers import paper as _paper_router
 from .routers import research as _research_router
 from .routers import screen as _screen_router
 
+app.include_router(_lens_router.router)
 app.include_router(_paper_router.router)
 app.include_router(_market_router.router)
 app.include_router(_screen_router.router)
