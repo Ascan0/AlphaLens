@@ -61,11 +61,19 @@ def tradable(m, t, buy):
     return m.valid[t] & ((p < limit) if buy else (p > limit))
 
 
-def features(m, t):
-    return np.column_stack([feature(m, t, k) for k in ("volume", "vol", "high", "strength", "return", "range")])
+FACTORS = ["量比", "波动率", "收盘位置", "相对强度", "涨幅", "振幅"]
+EXTRA = ["量比 × 相对强度", "涨幅 / (1 + 波动率)", "5 日涨幅 − 20 日涨幅 / 4"]
 
 
-def match(m, t, s, weight=None):
+def features(m, t, expand=False):
+    x = np.column_stack([feature(m, t, k) for k in ("volume", "vol", "high", "strength", "return", "range")])
+    if expand:
+        volume, vol, _, strength, momentum, _ = x.T
+        return np.column_stack([x, volume * strength, momentum / (1 + vol), change(m, t, 5) - momentum / 4])
+    return x
+
+
+def match(m, t, s, weight=None, evidence=None):
     weight = s.shape_weight if weight is None else weight
 
     def signature(day):
@@ -92,6 +100,12 @@ def match(m, t, s, weight=None):
     if not positive:
         raise ValueError("至少需要一个正例才能使用案例排序")
     scores = np.mean(positive, axis=0) if s.match == "mean" else np.max(positive, axis=0)
+    if evidence is not None:
+        evidence["positive"] = scores.copy()
+        evidence["penalty"] = s.penalty * np.max(negative, axis=0) if negative else np.zeros_like(scores)
+        evidence["closest"] = np.argmax(positive, axis=0)
+        if negative:
+            evidence["counter"] = np.argmax(negative, axis=0)
     if negative:
         scores -= s.penalty * np.max(negative, axis=0)
     # A labeled chart must not retrieve itself.
@@ -140,7 +154,7 @@ def cut(m, t, s):
     return passed, vals, masks, funnel
 
 
-def predict(m, t, s, plan):
+def predict(m, t, s, plan, evidence=None):
     try:
         from sklearn.linear_model import LogisticRegression
     except ImportError as exc:
@@ -152,23 +166,37 @@ def predict(m, t, s, plan):
     yy = []
     weights = []
     h = plan.interval
+    dates = []
     for i in range(t - 1 - h, max(21, t - 501), -max(h, 5)):
         eligible = cut(m, i, s)[0]
         if not eligible.any():
             continue
         ret, base = outcome(m, i, h, plan)
-        x = features(m, i)
+        x = features(m, i, s.factors)
         ok = eligible & np.isfinite(ret) & np.isfinite(x).all(1)
         if not ok.any():
             continue
+        dates.append(m.at(i))
         xx.extend(x[ok])
-        yy.extend((ret[ok] > base).astype(int))
+        yy.extend((ret[ok] > (0 if s.objective == "positive" else base)).astype(int))
         weights.extend([1 / ok.sum()] * int(ok.sum()))
     if len(yy) < 30 or len(set(yy)) < 2 or sum(weights) < 4:
         raise ValueError("已到期的训练样本不足，请增加历史或改用规则排序")
     model = make_pipeline(StandardScaler(), LogisticRegression(C=0.5))
     model.fit(np.asarray(xx), yy, logisticregression__sample_weight=np.asarray(weights))
-    x = features(m, t)
+    if evidence is not None:
+        scale, clf = model.steps[0][1], model.steps[1][1]
+        evidence["model"] = dict(
+            names=FACTORS + (EXTRA if s.factors else []),
+            dates=dates,
+            mean=scale.mean_.tolist(),
+            scale=scale.scale_.tolist(),
+            weights=clf.coef_[0].tolist(),
+            intercept=float(clf.intercept_[0]),
+            objective=s.objective,
+            horizon=h,
+        )
+    x = features(m, t, s.factors)
     ok = np.isfinite(x).all(1)
     score = np.full(len(m.codes), np.nan)
     if ok.any():
@@ -176,7 +204,7 @@ def predict(m, t, s, plan):
     return score, len(yy)
 
 
-def rank(m, t, s, plan, baseline=False):
+def rank(m, t, s, plan, baseline=False, evidence=None):
     if t < 22:
         raise ValueError("至少需要 23 个交易日")
     if errors := conflicts(s):
@@ -188,9 +216,9 @@ def rank(m, t, s, plan, baseline=False):
     if not baseline and s.cases:
         if s.rank == "model":
             raise ValueError("请分开比较案例排序和模型排序")
-        score = match(m, t, s)
+        score = match(m, t, s, evidence=evidence)
     elif not baseline and s.rank == "model":
-        score, trained = predict(m, t, s, plan)
+        score, trained = predict(m, t, s, plan, evidence)
     else:
         metric = "volume" if s.rank == "model" else s.rank
         score = feature(m, t, metric) * (-1 if metric == "vol" else 1)
@@ -201,18 +229,32 @@ def rank(m, t, s, plan, baseline=False):
 
 
 def scan(m, t, s, plan):
+    evidence = {}
     with np.errstate(divide="ignore", invalid="ignore"), warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        ix, score, vals, masks, funnel, trained = rank(m, t, s, plan)
+        ix, score, vals, masks, funnel, trained = rank(m, t, s, plan, evidence=evidence)
     if funnel[0] == 0:
         raise ValueError("没有具备完整必要字段的记录，请检查历史窗口和行情覆盖")
 
     def val(x):
         return round(float(x), 6) if np.isfinite(x) else None
 
+    positives = [c.code + " · " + str(c.day) for c in s.cases if c.like]
+    negatives = [c.code + " · " + str(c.day) for c in s.cases if not c.like]
+
     def row(i):
+        case = None
+        if positives and np.isfinite(score[i]):
+            case = dict(
+                closest=positives[evidence["closest"][i]],
+                positive=val(evidence["positive"][i]),
+                penalty=val(evidence["penalty"][i]),
+                counter=negatives[evidence["counter"][i]] if negatives else "",
+            )
+
         return dict(
             code=m.codes[i],
+            case=case,
             price=val(m.prices[t, i]),
             score=val(score[i]),
             values=[val(v[i]) for v in vals],
@@ -231,7 +273,17 @@ def scan(m, t, s, plan):
         diff = curve[pool] - stats[pool]
         if np.ptp(diff) > 0.01:
             pair = [row(pool[diff.argmax()]), row(pool[diff.argmin()])]
+    relax = []
+    if s.join == "all" and len(masks) > 1 and not len(ix):
+        for j in range(len(masks)):
+            valid = m.valid[t] & np.isfinite(score)
+            for k, mask in enumerate(masks):
+                if k != j:
+                    valid &= mask & np.isfinite(vals[k])
+            relax.append(dict(index=j, count=int(valid.sum())))
     return dict(
+        relax=sorted(relax, key=lambda r: -r["count"]),
+        model=evidence.get("model"),
         pair=pair,
         asof=m.at(t),
         snapshot=m.sid,
@@ -239,7 +291,7 @@ def scan(m, t, s, plan):
         total=len(m.codes),
         trained=trained,
         matches=[row(i) for i in ix],
-        excluded=[row(i) for i in others[:50]],
+        excluded=[row(i) for i in others],
     )
 
 

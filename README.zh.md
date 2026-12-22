@@ -2,6 +2,8 @@
 
 本分支新增自然语言选股、历史案例检索、对照回测与模拟账户。双击 `start.command` 可启动本地工作台，详见[启动与行情接入说明](docs/AlphaLens.md)。下文保留上游使用说明。
 
+![AlphaLens](docs/alphalens-desktop.png)
+
 # Stock Analyzer
 
 [![Python](https://img.shields.io/badge/Python-3.11+-blue.svg)](https://www.python.org/)

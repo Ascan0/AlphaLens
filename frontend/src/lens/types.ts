@@ -8,6 +8,8 @@ export type Strategy = {
   cases: Example[]
   match: string
   shape_weight?: number
+  objective?: string
+  factors?: boolean
   penalty: number
 }
 export type Plan = {
@@ -20,6 +22,8 @@ export type Plan = {
   stop: number
 }
 export type Version = {
+  parent?: string
+  created: string
   name: string
   id: string
   asof: string
@@ -36,9 +40,18 @@ export type Quote = {
   score: number
   values: (number | null)[]
   failed: number[]
+  case?: { closest: string; counter: string; penalty: number; positive: number }
   curve: number[]
 }
 export type Scan = {
+  relax?: { index: number; count: number }[]
+  model?: {
+    names: string[]
+    weights: number[]
+    dates: string[]
+    objective: string
+    horizon: number
+  }
   pair?: Quote[]
   matches: Quote[]
   excluded: Quote[]
@@ -61,6 +74,12 @@ export type Curve = [string, number][]
 export type Account = {
   id: string
   version: string
+  next_version?: string
+  switches?: { day: string; before: string; after: string; nav: number }[]
+  audit_error?: boolean
+  daily?: boolean
+  watch?: string[]
+  shadow?: { curve: Curve; drawdown: number; state: string }
   rev: number
   source: string
   name: string
@@ -75,6 +94,9 @@ export type Account = {
   curve: Curve
 }
 export type Perf = {
+  costs?: number
+  slippage?: number
+  exposure?: number
   net: number
   curve: Curve
   drawdown: number
@@ -106,7 +128,33 @@ export type Library = {
   versions: Version[]
   accounts: Account[]
 }
-export type Dataset = { codes: string[]; dates: string[]; snapshot: string }
+export type Signals = {
+  hit: number | null
+  profitable: number | null
+  coverage: number | null
+  realized: number | null
+  repeat: number
+  immature: number
+  blocked: number
+  unpriced: number
+  picked: number
+  evaluated: number
+  hits: number
+  mean: number | null
+  periods: {
+    day: string
+    maturity: string | null
+    codes: string[]
+    returns: (number | null)[]
+  }[]
+}
+export type Dataset = {
+  available?: number
+  fields?: string[]
+  codes: string[]
+  dates: string[]
+  snapshot: string
+}
 export async function call<T>(path: string, body?: unknown): Promise<T> {
   const response = await fetch(
     '/api/lens/' + path,

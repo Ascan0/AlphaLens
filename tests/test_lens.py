@@ -237,3 +237,110 @@ def test_self_exclusion(panel):
     result = scan(panel, 430, s, TradePlan())
     assert target not in [q["code"] for q in result["matches"]]
     assert len(result["pair"]) == 2
+
+
+def test_clarify_chinese():
+    ask = interpret(Intent(text="想找横盘很久、快启动、还没大涨的。别选已经冲出去的。", current=Strategy()))
+    assert len(ask.rules) == 4 and ask.rules[-1].op == "<=" and "启动" in ask.unresolved[0]
+    edit = interpret(Intent(text="温和放量。盘中冲过没关系，收盘没过就行。", current=Strategy(rules=ask.rules)))
+    assert len(edit.unresolved) == 1 and "上限" in edit.unresolved[0]
+    assert edit.rules == ask.rules
+    assert conflicts(Strategy(rules=interpret(Intent(text="市值超100亿且低于50亿", current=Strategy())).rules))
+    for text, op, value in [("量比大于1.2", ">", 1.2), ("量比不低于1.5", ">=", 1.5), ("量比不超过2倍", "<=", 2)]:
+        r = interpret(Intent(text=text, current=Strategy())).rules[0]
+        assert r.op == op and r.value == value
+
+
+def test_preview_and_chart(panel, client):
+    obj = job(panel)
+    codes = client.post("/api/lens/preview", json=obj).json()["codes"]
+    assert len(codes) == 16
+    assert not client.get("/api/lens/library").json()["versions"]
+    candle = client.get("/api/lens/candles", params={"source": "demo", "day": obj["asof"], "code": "D001"}).json()
+    assert len(candle) == 21 and candle[-1]["date"] == obj["asof"]
+    assert (
+        client.get("/api/lens/candles", params={"source": "demo", "day": panel.at(431), "code": "D001"}).status_code
+        == 422
+    )
+    obj["strategy"]["rules"].append({"metric": "close", "op": ">", "value": 100000})
+    result = client.post("/api/lens/screen", json=obj).json()["result"]
+    assert not result["matches"] and result["relax"][0] == dict(index=4, count=16)
+    assert len(result["excluded"]) == 96
+
+
+def test_case_contributions_and_model(panel):
+    s = strategy()
+    s.cases = [Case(code="D003", day=panel.at(110), like=True), Case(code="D002", day=panel.at(120), like=False)]
+    row = scan(panel, 430, s, TradePlan())["matches"][0]
+    assert row["case"]["counter"].startswith("D002")
+    assert row["score"] == pytest.approx(row["case"]["positive"] - row["case"]["penalty"], abs=2e-6)
+    s.cases = []
+    s.rank = "model"
+    s.factors = True
+    s.objective = "positive"
+    stats = scan(panel, 430, s, TradePlan())["model"]
+    assert len(stats["weights"]) == 9
+    assert max(stats["dates"]) <= panel.at(409)
+
+
+def test_signal_denominators(monkeypatch, panel):
+    from lens import ledger
+
+    # One mature cohort with ten picks and eight available round trips.
+    pnl = np.array([0.09, 0.04, 0.02, 0.01, 0.03, 0.0, -0.02, -0.01, np.nan, np.nan])
+    monkeypatch.setattr(ledger, "rank", lambda *_: (np.arange(10),))
+    monkeypatch.setattr(ledger, "outcome", lambda *_: (pnl, 0.0))
+    monkeypatch.setattr(ledger, "tradable", lambda *_: np.isfinite(pnl))
+    stats = ledger.research(panel, 430, strategy(), TradePlan(), 21)
+    assert (stats["hit"], stats["coverage"], stats["realized"]) == (0.625, 0.8, 0.5)
+    assert stats["blocked"] == 2 and stats["immature"] == 10
+
+
+def test_research_separation(panel, client):
+    v = client.post("/api/lens/screen", json={**job(panel), "asof": panel.at(310)}).json()["version"]["id"]
+
+    def post(name):
+        resp = client.post("/api/lens/" + name, json=dict(version=v))
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    exploration = post("backtest")
+    signals = post("signals")
+    assert exploration["b"]["hit"] == signals["hit"]
+    assert signals["evaluated"] + signals["blocked"] + signals["unpriced"] == signals["picked"]
+    future = post("forward")
+    assert future["b"]["curve"][0][0] == panel.at(310)
+    assert future["b"]["curve"][-1][0] == panel.at(430)
+    assert post("stress")["b"]["costs"] > exploration["b"]["costs"]
+    assert client.get("/api/lens/run/" + v).json()["report"] == exploration
+    assert not client.get("/api/lens/library").json()["accounts"]
+
+
+def test_shadow_switch_and_audit(panel, client):
+    obj = job(panel)
+    obj["plan"]["interval"] = 2
+    v = client.post("/api/lens/screen", json=obj).json()["version"]["id"]
+    obj["strategy"]["rank"] = "vol"
+    v2 = client.post("/api/lens/screen", json=obj).json()["version"]["id"]
+    a = client.post(
+        "/api/lens/start",
+        json=dict(version=v, mode="review", nonce=str(uuid4()), confirmed=True, shadow=True, daily=True),
+    ).json()
+    proposal = dict(id=a["id"], rev=a["rev"], version=v2)
+    r = client.post("/api/lens/switch", json=proposal).json()
+    assert "next_version" not in r["account"]
+    assert client.post("/api/lens/switch", json={**proposal, "confirmed": True}).status_code == 409
+    a = client.post("/api/lens/switch", json={**proposal, "confirmed": True, "snapshot": r["snapshot"]}).json()[
+        "account"
+    ]
+    b = push(client, a, "step").json()
+    assert b["version"] == v and b["watch"] and not b["positions"] and b["shadow"]["positions"]
+    c = push(client, b, "step").json()
+    assert c["version"] == v2 and c["switches"][0]["day"] == panel.at(432)
+    assert all(e["version"] == v for e in c["events"])
+    with lens.store() as db:
+        c["cash"] += 10
+        lens.put(db, "account", c)
+    frozen = push(client, c, "step").json()
+    assert frozen["state"] == "paused" and frozen["audit_error"]
+    assert push(client, frozen, "resume").status_code == 422

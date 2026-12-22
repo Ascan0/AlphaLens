@@ -16,6 +16,82 @@ import {
 import { Paper, Results, modes } from './Views'
 import './lens.css'
 
+import { explain } from './phrasing'
+import { CaseChart, Forward, VersionSwitch } from './Research'
+import {
+  ArrowRight,
+  ArrowUpRight,
+  Bookmark,
+  ChartCandlestick,
+  Check,
+  ChevronRight,
+  CircleHelp,
+  Clock3,
+  Database,
+  FolderOpen,
+  History,
+  ListFilter,
+  Plus,
+  Search,
+  Settings2,
+  SlidersHorizontal,
+  Sparkles,
+  Star,
+  Wallet,
+  X,
+} from 'lucide-react'
+import { Landscape, Mark, MiniChart } from './Landscape'
+import { SignalResults } from './Views'
+import { Signals, pct } from './types'
+
+const ideas = [
+  [
+    '横盘后放量',
+    '长时间横盘，最近放量，还没突破。',
+    '找横盘很久、最近放量、还没大涨的股票，不要已经突破的。',
+  ],
+  [
+    '站稳均线',
+    '价格在 20 日均线上方，波动较小。',
+    '站上20日均线，波动率小于2%',
+  ],
+  [
+    '逆势抗跌',
+    '强于市场中位数，10 日涨幅不超过 8%。',
+    '相对抗跌，10日涨幅不超过8%',
+  ],
+]
+type Draft = {
+  s: Strategy
+  p: Plan
+  history: number
+  name: string
+  when: string
+  source: string
+  notes: string[]
+  unknown: string[]
+  log: string[]
+  text: string
+  parent?: string
+}
+type Starred = {
+  code: string
+  id: string
+  source: string
+  price: number
+  date: string
+}
+function readLocal<T>(k: string, fallback: T): T {
+  try {
+    return JSON.parse(localStorage.getItem('alpha-' + k) || 'null') ?? fallback
+  } catch {
+    return fallback
+  }
+}
+function persist(k: string, x: unknown) {
+  localStorage.setItem('alpha-' + k, JSON.stringify(x))
+}
+
 const idea = '找横盘很久、最近放量、还没大涨的股票，不要已经突破的。'
 const preset: Strategy = {
   rules: [
@@ -56,11 +132,12 @@ const rankLabels = {
   return: '20 日涨幅',
   model: '逻辑回归 · 滚动训练',
 }
-const tabs = ['策略条件', '候选股票', '历史对照', '模拟账户']
+const tabs = ['确认条件', '查看候选', '历史验证', '模拟交易']
 const last = (a: string[]) => a[a.length - 1] || ''
 const init = { versions: [], accounts: [], model: false, fields: {} }
 const empty = { dates: [], codes: [], snapshot: '' }
 function Spark({ q }: { q: Quote }) {
+  if (q.curve.some((x) => x == null)) return <span>数据不全</span>
   const lo = Math.min(...q.curve),
     max = Math.max(...q.curve)
   return (
@@ -90,16 +167,16 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     [busy, setBusy] = useState(''),
     [error, fail] = useState('')
   const [when, dateSet] = useState(''),
-    [s, setS] = useState<Strategy>(preset),
+    [s, setS] = useState<Strategy>({ ...preset, rules: [] }),
     [p, setP] = useState<Plan>(defaults)
-  const [text, input] = useState(idea),
+  const [text, input] = useState(''),
     [log, saveLog] = useState<string[]>([]),
     [llm, useLLM] = useState(false)
-  const [name, title] = useState('低位整理与放量'),
+  const [name, title] = useState('新选股策略'),
     [history, period] = useState(240)
   const [notes, tell] = useState<string[]>([]),
     [unknown, ask] = useState<string[]>([])
-  const [tab, show] = useState(0),
+  const [tab, setTab] = useState(-1),
     [past, setPast] = useState<Strategy[]>([])
   const [analysis, diagnosis] = useState<{
     findings: string[]
@@ -123,6 +200,127 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     () => localStorage.getItem('lens-pref') || '',
   )
   const [modify, edit] = useState(false)
+  const [draft, setDraft] = useState<Draft | undefined>(() =>
+    readLocal('draft', undefined),
+  )
+  const [stars, setStars] = useState<Starred[]>(() => readLocal('stars', []))
+  const [shadow, mirror] = useState(false),
+    [daily, subscribe] = useState(false)
+  const [signals, study] = useState<Signals>(),
+    [stress, setStress] = useState<Report>()
+  const [caseOpen, casesOpen] = useState(false),
+    [advanced, expand] = useState(false)
+  const [help, guide] = useState(false),
+    [query, search] = useState('')
+  const [options, compare] = useState<{ a: string[]; b: string[] }>()
+  const [previous, setPrevious] = useState<Scan>()
+  const [stage, setStage] = useState(0)
+  const [intent, objective] = useState('')
+  const [status, toast] = useState('')
+  const [replan, editPlan] = useState<{ plan: Plan; days: number }>()
+  const [checking, preview] = useState<number>()
+  function show(n: number) {
+    if (n !== 2) editPlan(undefined)
+    setTab(n)
+    if (n >= 0 && n <= 3) setStage(n)
+    if (n === -1) sessionStorage.removeItem('alpha-step')
+    if (n !== 3) authorize(false)
+    fail('')
+    toast('')
+    guide(false)
+    window.scrollTo(0, 0)
+  }
+  const saveDraft = () => {
+    const v = {
+      s,
+      p,
+      history,
+      name,
+      when,
+      source,
+      notes,
+      unknown,
+      log,
+      text,
+      parent,
+    }
+    persist('draft', v)
+    setDraft(v)
+    toast('已保存在此浏览器的「我的策略」中')
+  }
+  async function loadDraft(v: Draft) {
+    await loadData(v.source)
+    resetResult()
+    setS(v.s)
+    setP(v.p)
+    period(v.history)
+    title(v.name)
+    dateSet(v.when)
+    tell(v.notes)
+    ask(v.unknown)
+    saveLog(v.log)
+    input(v.text)
+    fork(v.parent)
+    edit(true)
+    setPast([])
+    casesOpen(!!v.s.cases.length)
+  }
+  function favorite(q: Quote) {
+    if (!saved) return
+    const next = stars.some((x) => x.source === source && x.code === q.code)
+      ? stars.filter((x) => x.source !== source || x.code !== q.code)
+      : [
+          { code: q.code, id: saved.id, source, price: q.price, date: when },
+          ...stars,
+        ]
+    persist('stars', next)
+    setStars(next)
+  }
+  function choice(i: number, kind: string) {
+    const keyword = unknown[i].includes('启动') ? 'volume' : 'vol'
+    if (kind === 'skip' && unknown[i].includes('抗跌'))
+      change({ rules: remaining(keyword) })
+    if (kind === 'relative') change({ rules: relative(keyword) })
+    if (kind === 'bound')
+      change({
+        rules: [
+          ...s.rules,
+          { metric: 'volume', op: '<=', value: 2.5, days: 20 },
+        ],
+      })
+    if (kind === 'proxy')
+      change({ rules: [...s.rules, ...preset.rules.slice(0, 2)] })
+    ask(unknown.filter((_, j) => j !== i))
+    compare(undefined)
+    saveLog([
+      ...log,
+      unknown[i] +
+        ' → ' +
+        ({
+          relative: '选择相对强度',
+          bound: '上限 2.5 倍',
+          proxy: '采用横盘和放量',
+          skip: '移除此要求',
+          keep: '接受当前定义',
+        }[kind] || kind),
+    ])
+  }
+  function remaining(metric: string) {
+    const i = s.rules.findIndex(
+      (r) =>
+        r.metric === metric &&
+        ((metric === 'volume' && r.op === '>=' && r.value === 1.5) ||
+          (metric === 'vol' && r.op === '<' && r.value === 2)),
+    )
+    return s.rules.filter((_, j) => i !== j)
+  }
+  function relative(metric: string): Rule[] {
+    return [
+      ...remaining(metric),
+      { metric: 'strength', op: '>', value: 0, days: 20 },
+    ]
+  }
+
   const lock = async (label: string, fn: () => Promise<void>) => {
     if (busy) return
     fail('')
@@ -131,6 +329,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
       await fn()
     } catch (e) {
       fail((e as Error).message)
+      window.scrollTo(0, 0)
     } finally {
       setBusy('')
     }
@@ -155,12 +354,32 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     }
     window.addEventListener('hashchange', refreshModel)
     void lock('载入工作台', async () => {
-      await reload()
-      await loadData('demo')
+      const data = await reload()
+      const [id, step, accountId] = (
+        sessionStorage.getItem('alpha-step') || ''
+      ).split('/')
+      const record = data.versions.find((v) => v.id === id)
+      if (record) {
+        await restore(record)
+        if ([1, 2, 3].includes(Number(step))) show(+step)
+        focus(accountId || '')
+      } else await loadData('demo')
     })
     return () => window.removeEventListener('hashchange', refreshModel)
   }, [])
+  useEffect(() => {
+    if (saved && tab >= 0 && tab <= 3)
+      sessionStorage.setItem('alpha-step', [saved.id, tab, account].join('/'))
+  }, [saved, tab, account])
   function resetResult() {
+    sessionStorage.removeItem('alpha-step')
+    search('')
+    editPlan(undefined)
+    study(undefined)
+    setStress(undefined)
+    preview(undefined)
+    compare(undefined)
+    setPrevious(undefined)
     select(undefined)
     diagnosis(undefined)
     display(undefined)
@@ -170,7 +389,11 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     inspect('')
     authorize(false)
     renew(crypto.randomUUID())
-    show(0)
+    if (tab !== 0) show(0)
+    else {
+      fail('')
+      toast('')
+    }
   }
   function change(obj: Partial<Strategy>) {
     setPast([...past.slice(-20), s])
@@ -192,6 +415,11 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     title('未命名策略')
     resetResult()
     edit(false)
+    casesOpen(false)
+    expand(false)
+    subscribe(false)
+    mirror(false)
+    objective('')
     dateSet(last(ds.dates))
   }
   async function restore(v: Version) {
@@ -214,8 +442,44 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     ask([])
     edit(true)
     show(1)
+    casesOpen(!!v.strategy.cases.length)
   }
-  async function propose() {
+  async function propose(text: string, caption?: string) {
+    if (
+      saved &&
+      /过去.*(赚钱|收益)|回测|历史表现/.test(text) &&
+      !/改|调整/.test(text)
+    ) {
+      show(2)
+      input('')
+      toast('可以先看信号表现，或核对计划后再看组合盈亏。')
+      return
+    }
+    if (saved && /帮我买|调仓时我来确认|只每天看/.test(text)) {
+      show(3)
+      authorize(false)
+      choose('review')
+      subscribe(text.includes('每天看'))
+      input('')
+      toast(
+        '每日查看和调仓是两个设置。调仓仍为每 ' +
+          p.interval +
+          ' 个交易日，启动前请单独确认。',
+      )
+      return
+    }
+    if (home)
+      title(
+        caption ||
+          (text.includes('横盘')
+            ? '横盘整理'
+            : text.includes('放量')
+              ? '量能变化'
+              : text
+                  .trim()
+                  .split(/[，、。]/)[0]
+                  .slice(0, 12)) + '选股',
+      )
     if (
       saved &&
       /^(看看|帮我|运行|开始|去|查看)?(历史)?(回测|模拟盘|模拟交易|选股结果|候选股票)[一下。！]*$/.test(
@@ -236,6 +500,18 @@ export function Workspace({ open }: { open: (s: string) => void }) {
       saveLog([...log, text])
       return
     }
+    if (
+      modify &&
+      unknown.some((x) => x.includes('抗跌')) &&
+      /^(看|选|我选|更看重)?(相对)?抗跌[。！]?$/.test(text.trim())
+    ) {
+      choice(
+        unknown.findIndex((x) => x.includes('抗跌')),
+        'relative',
+      )
+      input('')
+      return
+    }
     const res = await call<{
       rules: Rule[]
       notes: string[]
@@ -246,14 +522,22 @@ export function Workspace({ open }: { open: (s: string) => void }) {
       current: modify ? s : { ...s, rules: [] },
       use_model: llm,
     })
+    window.scrollTo(0, 0)
     tell(res.notes)
-    ask(res.unresolved)
+    const unresolved = modify
+      ? unknown.filter((x) => !(x.includes('启动') && text.includes('放量')))
+      : []
+    ask(Array.from(new Set([...unresolved, ...res.unresolved])))
     if (res.rules.length) {
       change({ rules: res.rules, join: res.join })
       edit(true)
       saveLog([...(modify ? log : []), text])
       input('')
-    } else show(0)
+    } else {
+      show(0)
+      input(text)
+      saveLog([...(modify ? log : []), text])
+    }
   }
   const job = {
     name,
@@ -277,6 +561,25 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     show(1)
     setLib({ ...lib, versions: [res.version, ...lib.versions] })
   }
+  async function applyPlan() {
+    if (!saved || !replan) return
+    const res = await call<{ version: Version; result: Scan }>('screen', {
+      ...job,
+      snapshot: saved.snapshot,
+      parent: saved.id,
+      history: replan.days,
+      plan: { ...replan.plan, slots: s.count },
+    })
+    resetResult()
+    select(res.version)
+    fork(res.version.id)
+    display(res.result)
+    setP(res.version.plan)
+    period(res.version.history)
+    setLib({ ...lib, versions: [res.version, ...lib.versions] })
+    show(2)
+    toast('已另存为新版本，请核对计划后运行回测。旧报告和模拟账户未更改。')
+  }
   const d = lib.accounts.find((a) => a.id === account) || lib.accounts[0]
   function update(a: Account) {
     diagnosis(undefined)
@@ -290,8 +593,18 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     (['range', 'ma', 'return', 'draw'].includes(r.metric)
       ? r.days + ' 日 '
       : '') + (lib.fields[r.metric] || r.metric)
-  const rows = scan ? (exclude ? scan.excluded : scan.matches) : []
+  const rows = scan
+    ? (exclude ? scan.excluded : scan.matches).filter((q) =>
+        q.code.includes(query.trim().toUpperCase()),
+      )
+    : []
   function example(code: string, day: string, like: boolean) {
+    if (!ds.codes.includes(code) || ds.dates.indexOf(day) < 22 || day > when) {
+      fail('请检查案例代码和截止日，至少需要 23 日历史。')
+      window.scrollTo(0, 0)
+      return
+    }
+    casesOpen(true)
     change({
       cases: [
         ...s.cases.filter((c) => c.day !== day || c.code !== code),
@@ -313,850 +626,1707 @@ export function Workspace({ open }: { open: (s: string) => void }) {
       'strategy.py',
     )
   }
-  return (
-    <div className="lens">
-      <header>
-        <div className="brand">
-          <svg width="33" height="33" viewBox="0 0 32 32">
-            <rect width="32" height="32" rx="10" fill="#0b786d" />
-            <path
-              d="M6 23 15 8 25 23M14 19h8"
-              stroke="white"
-              strokeWidth="2.7"
-              fill="none"
-            />
-          </svg>
-          AlphaLens
-        </div>
+  function newIdea() {
+    if (!saved && (log.length || s.rules.length || s.cases.length || text))
+      saveDraft()
+    clear()
+    show(-1)
+  }
+  const home = tab === -1
+  const working = tab >= 0 && tab <= 3
+  const shortcuts = [
+    { n: -1, icon: Plus, label: '新建选股' },
+    { n: 4, icon: FolderOpen, label: '我的策略' },
+    { n: 5, icon: Star, label: '自选股' },
+    { n: 3, icon: Wallet, label: '模拟盘' },
+  ]
+  const chooseVersion = (v: Version) =>
+    void lock('打开已保存的策略', () => restore(v))
+  const start = (q: string, caption?: string) => {
+    void lock('正在理解你的想法', () => propose(q, caption))
+  }
+  const composer = (
+    <div className={'composer' + (home ? '' : ' compact')}>
+      <textarea
+        aria-label="选股想法"
+        value={text}
+        onChange={(e) => input(e.target.value)}
+        onKeyDown={(e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && text.trim())
+            start(text)
+        }}
+        placeholder={
+          home
+            ? '例如，找横盘很久、最近开始放量，但还没突破的股票…'
+            : '告诉我想调整的地方，例如，只把横盘窗口改为 90 日'
+        }
+      />
+      <div className="spread">
         <div className="row">
-          <button onClick={() => open('agent')}>分析工具 ↗</button>
-          <button onClick={() => open('settings')}>模型设置</button>
-          <button onClick={clear}>＋ 新建策略</button>
+          {home ? (
+            <>
+              <button
+                className="tool"
+                onClick={() => {
+                  casesOpen(true)
+                  title('相似走势')
+                  edit(true)
+                  show(0)
+                }}
+              >
+                <ChartCandlestick />
+                找相似走势
+              </button>
+              <button
+                className="tool"
+                onClick={() => {
+                  change({
+                    rules: [{ metric: 'return', days: 10, op: '<', value: 10 }],
+                  })
+                  edit(true)
+                }}
+              >
+                <ListFilter />
+                手动选条件
+              </button>
+            </>
+          ) : (
+            <label>
+              <input
+                type="checkbox"
+                checked={modify}
+                onChange={(e) => edit(e.target.checked)}
+              />{' '}
+              保留原条件
+            </label>
+          )}
+          {lib.model && (
+            <label>
+              <input
+                type="checkbox"
+                checked={llm}
+                onChange={(e) => useLLM(e.target.checked)}
+              />{' '}
+              使用大模型
+            </label>
+          )}
         </div>
-      </header>
-      <div className="body">
-        <div className="spread hero">
-          <div>
-            <div className="muted">
-              策略研究工作台　/　{saved ? '已保存 ' + saved.id : '可编辑草稿'}
-            </div>
-            <input
-              aria-label="策略名称"
-              value={name}
-              onChange={(e) => {
-                title(e.target.value)
-                resetResult()
-              }}
-            />
-          </div>
-          <div className="row">
-            <select
-              aria-label="历史版本"
-              value={saved?.id || ''}
-              onChange={(e) => {
-                const v = lib.versions.find((v) => v.id === e.target.value)
-                if (v) void lock('载入版本', () => restore(v))
+        <button
+          className="primary"
+          disabled={!!busy}
+          onClick={() =>
+            text.trim()
+              ? start(text)
+              : home
+                ? start(idea, ideas[0][0])
+                : document
+                    .querySelector<HTMLTextAreaElement>('.composer textarea')
+                    ?.focus()
+          }
+        >
+          {home ? (text.trim() ? '生成条件' : '试用示例') : '更新条件'}{' '}
+          <ArrowRight />
+        </button>
+      </div>
+    </div>
+  )
+  const configuration = (
+    <div className="settings">
+      <label>
+        行情来源
+        <select
+          aria-label="数据源"
+          value={source}
+          onChange={(e) => {
+            const src = e.target.value
+            void lock('切换行情', async () => {
+              await loadData(src)
+              setS({ ...s, cases: [] })
+              setPast([])
+              resetResult()
+              show(6)
+            })
+          }}
+        >
+          <option value="demo">合成演示</option>
+          <option value="local">本地日线库</option>
+        </select>
+      </label>
+      <label>
+        观察日
+        <input
+          type="date"
+          aria-label="观察日"
+          min={ds.dates[22]}
+          max={last(ds.dates)}
+          value={when}
+          onChange={(e) => {
+            dateSet(e.target.value)
+            resetResult()
+            show(6)
+          }}
+        />
+      </label>
+    </div>
+  )
+  return (
+    <div className="lens" aria-busy={!!busy}>
+      <div className="rail">
+        <button className="brand" onClick={newIdea}>
+          <Mark />
+          AlphaLens
+        </button>
+        <div className="shortcuts">
+          {shortcuts.map(({ n, icon: Icon, label: txt }) => (
+            <button
+              key={n}
+              aria-current={tab === n ? 'page' : undefined}
+              onClick={() => {
+                if (n === -1) newIdea()
+                else show(n)
               }}
             >
-              <option value="">历史版本 ({lib.versions.length})</option>
-              {lib.versions.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.name} / {v.id}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="数据源"
-              value={source}
-              onChange={(e) =>
-                void lock('切换数据', async () => {
-                  await loadData(e.target.value)
-                  change({ cases: [] })
-                })
-              }
-            >
-              <option value="demo">合成演示 · 非真实行情</option>
-              <option value="local">本地日线库</option>
-            </select>
-            <input
-              aria-label="观察日"
-              type="date"
-              value={when}
-              max={last(ds.dates)}
-              onChange={(e) => {
-                dateSet(e.target.value)
-                resetResult()
-              }}
-            />
-          </div>
+              <Icon />
+              {txt}
+              {n === 5 && stars.length > 0 && <small>{stars.length}</small>}
+            </button>
+          ))}
         </div>
-        {error && (
-          <div role="alert" className="warning">
-            {error}
-          </div>
+        {(s.rules.length > 0 || !!s.cases.length) && !working && (
+          <button className="resume" onClick={() => show(saved ? stage : 0)}>
+            <History />
+            继续研究
+          </button>
         )}
+        <div className="recent">
+          <div className="caption">最近使用</div>
+          {draft && (
+            <button onClick={() => lock('打开草稿', () => loadDraft(draft))}>
+              <Bookmark />
+              <span>{draft.name} · 草稿</span>
+            </button>
+          )}
+          {lib.versions.slice(0, 5).map((v) => (
+            <button
+              key={v.id}
+              title={v.name + ' · ' + v.id}
+              className={saved?.id === v.id ? 'chosen' : ''}
+              onClick={() => chooseVersion(v)}
+            >
+              <Clock3 />
+              <span>{v.name}</span>
+            </button>
+          ))}
+          {!lib.versions.length && !draft && <p>确认过的策略会出现在这里</p>}
+        </div>
+        <div className="utilities">
+          <button onClick={() => show(6)}>
+            <Settings2 />
+            数据与模型
+          </button>
+          <button onClick={() => open('agent')}>
+            <SlidersHorizontal />
+            更多分析工具
+            <ArrowUpRight />
+          </button>
+        </div>
+      </div>
+      <div className={'canvas' + (home ? ' home' : '')}>
+        {home && <Landscape />}
+        <header>
+          <button className="phoneBrand" onClick={newIdea}>
+            <Mark />
+            AlphaLens
+          </button>
+          <span className="context">
+            {home
+              ? '智能选股'
+              : tab === 4
+                ? '我的策略'
+                : tab === 5
+                  ? '自选股'
+                  : tab === 6
+                    ? '数据与模型'
+                    : tabs[tab]}
+          </span>
+          <div className="row">
+            <span className="mock">模拟交易</span>
+            <button className="feed" onClick={() => show(6)}>
+              <Database />
+              {source === 'demo' ? '合成演示' : '本地行情'}
+              <span> · {when}</span>
+            </button>
+            <button
+              className="help"
+              aria-label="使用帮助"
+              aria-expanded={help}
+              onClick={() => guide(!help)}
+            >
+              <CircleHelp />
+            </button>
+          </div>
+        </header>
         {busy && (
           <div role="status" className="loading">
             {busy}…
           </div>
         )}
         <div
-          className="columns"
+          className="body"
           ref={(el) => {
             if (el) el.inert = !!busy
           }}
         >
-          <aside>
-            <div className="box">
-              <div className="spread">
-                <h2>描述你的想法</h2>
-                <span className="tag">{llm ? '大模型' : '本地规则'}</span>
-              </div>
-              <p className="muted">
-                先把想法转成可核对的条件。未知的部分留给你决定。
-              </p>
-              {log.length > 0 && (
-                <details>
-                  <summary>最近的要求 · {log.length}</summary>
-                  <p style={{ whiteSpace: 'pre-line' }}>{log.join('\n')}</p>
-                </details>
-              )}
-              <textarea
-                value={text}
-                onChange={(e) => input(e.target.value)}
-                placeholder="例如，只把横盘窗口改为 90 日…"
-              />
-              <div className="row">
-                {['温和放量', '相对抗跌', '跌不下去'].map((q) => (
-                  <button key={q} onClick={() => input(q)}>
-                    {q}
-                  </button>
-                ))}
-              </div>
-              <div className="spread">
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={modify}
-                    onChange={(e) => edit(e.target.checked)}
-                  />{' '}
-                  修改当前条件
-                </label>
-                <label title="在模型设置中配置">
-                  <input
-                    type="checkbox"
-                    checked={llm}
-                    disabled={!lib.model}
-                    onChange={(e) => useLLM(e.target.checked)}
-                  />{' '}
-                  使用大模型
-                </label>
-              </div>
+          {help && (
+            <div className="note">
               <button
-                className="primary wide"
-                disabled={!text.trim() || !!busy}
-                onClick={() => lock('理解意图', propose)}
+                className="plain"
+                style={{ float: 'right' }}
+                aria-label="关闭帮助"
+                onClick={() => guide(false)}
               >
-                生成条件 →
+                <X />
               </button>
-              {notes.map((n, i) => (
-                <p key={i} className="muted">
-                  {n}
-                </p>
-              ))}
-              {unknown.map((n, i) => (
-                <div className="warning" key={i}>
-                  {n}
-                  {n.includes('抗跌') && (
-                    <button
-                      onClick={() => {
-                        change({
-                          rules: [
-                            ...s.rules.filter(
-                              (r) =>
-                                r.metric !==
-                                (n.includes('启动') ? 'volume' : 'vol'),
-                            ),
-                            { metric: 'strength', op: '>', value: 0, days: 20 },
-                          ],
-                        })
-                        ask(unknown.filter((_, j) => j !== i))
-                      }}
-                    >
-                      改用相对强度
-                    </button>
-                  )}
-                  <button
-                    onClick={() => ask(unknown.filter((_, j) => j !== i))}
-                  >
-                    接受当前草稿，舍弃未解析项
-                  </button>
-                </div>
-              ))}
-              {!lib.model && (
-                <p className="muted">
-                  未连接大模型。本地仅识别部分短语，复杂要求请拆分或手工编辑。
-                </p>
-              )}
-            </div>
-            <div className="box">
-              <div className="spread">
-                <h2>历史案例</h2>
-                <span className="tag">{s.cases.length} 个</span>
-              </div>
-              <p className="muted">
-                比较观察日前 21 日量价路径及强度。加入正例后在合规候选内重排。
+              <h2>第一次使用</h2>
+              <p>
+                从下方示例开始，检查系统理解的条件，再确认选股。点股票代码查看原因，点星号加入自选。回测和模拟都需要单独确认。
               </p>
-              <div className="row">
-                <input
-                  aria-label="案例代码"
-                  list="codes"
-                  value={ticker}
-                  onChange={(e) => stock(e.target.value)}
-                  style={{ width: 98 }}
-                />
-                <datalist id="codes">
-                  {ds.codes.map((k) => (
-                    <option key={k}>{k}</option>
-                  ))}
-                </datalist>
-                <input
-                  aria-label="案例日期"
-                  type="date"
-                  value={caseDay}
-                  max={when}
-                  onChange={(e) => setCaseDay(e.target.value)}
-                />
-              </div>
-              <div className="row">
-                <button onClick={() => example(ticker, caseDay, true)}>
-                  ＋ 正例
-                </button>
-                <button onClick={() => example(ticker, caseDay, false)}>
-                  − 反例
-                </button>
-              </div>
-              {s.cases.map((c, i) => (
-                <div key={i} className="spread">
-                  <span>
-                    {c.like ? '喜欢' : '排除'}　{c.code}　{c.day}
-                  </span>
-                  <button
-                    onClick={() =>
-                      change({ cases: s.cases.filter((_, j) => j !== i) })
-                    }
-                  >
-                    移除
-                  </button>
-                </div>
-              ))}
-              {s.cases.length > 0 && (
-                <div className="row">
-                  <select
-                    value={s.match}
-                    onChange={(e) => change({ match: e.target.value })}
-                  >
-                    <option value="mean">共同点</option>
-                    <option value="best">最相似</option>
-                  </select>
-                  <label>
-                    走势权重{' '}
-                    <input
-                      type="number"
-                      min="0"
-                      max="1"
-                      step=".05"
-                      value={s.shape_weight ?? 0.55}
-                      onChange={(e) =>
-                        change({ shape_weight: +e.target.value })
-                      }
-                    />
-                  </label>
-                  <label>
-                    反例权重{' '}
-                    <input
-                      type="number"
-                      step=".1"
-                      min="0"
-                      max="2"
-                      value={s.penalty}
-                      onChange={(e) => change({ penalty: +e.target.value })}
-                    />
-                  </label>
-                </div>
-              )}
+              <p>
+                {llm
+                  ? '已启用模型，解析时会发送描述与筛选条件。'
+                  : '目前用本地规则理解简短中文，多个条件请用逗号分开。'}
+              </p>
+              <button onClick={() => show(6)}>数据与模型</button>{' '}
+              <button onClick={() => open('agent')}>更多分析工具</button>
             </div>
-          </aside>
-          <main className="box">
-            <nav>
-              {tabs.map((n, i) => (
-                <button
-                  className={tab === i ? 'here' : ''}
-                  key={i}
-                  onClick={() => show(i)}
-                >
-                  {n}
-                </button>
-              ))}
-            </nav>
-            {tab === 0 && (
-              <>
-                <div className="spread">
-                  <h2>
-                    筛选条件 <small>{s.rules.length}</small>
-                  </h2>
-                  <div className="row">
-                    <button
-                      disabled={!past.length}
-                      onClick={() => {
-                        setS(past[past.length - 1])
-                        setPast(past.slice(0, -1))
-                        resetResult()
-                      }}
-                    >
-                      撤销
-                    </button>
-                    <select
-                      value={s.join}
-                      onChange={(e) => change({ join: e.target.value })}
-                    >
-                      <option value="all">全部满足</option>
-                      <option value="any">任一满足</option>
-                    </select>
-                  </div>
-                </div>
-                {s.rules.map((r, i) => (
-                  <div className="rule" key={i}>
-                    <select
-                      aria-label="指标"
-                      value={r.metric}
-                      onChange={(e) => row(i, { metric: e.target.value })}
-                    >
-                      {Object.entries(lib.fields).map(([k, n]) => (
-                        <option key={k} value={k}>
-                          {n}
-                        </option>
-                      ))}
-                    </select>
-                    {['range', 'return', 'ma', 'draw'].includes(r.metric) ? (
-                      <label>
-                        <input
-                          aria-label="交易日窗口"
-                          type="number"
-                          value={r.days}
-                          onChange={(e) => row(i, { days: +e.target.value })}
-                        />{' '}
-                        日
-                      </label>
-                    ) : (
-                      <span className="muted">固定口径</span>
-                    )}
-                    <select
-                      aria-label="运算符"
-                      value={r.op}
-                      onChange={(e) => row(i, { op: e.target.value })}
-                    >
-                      {['<=', '<', '=', '>=', '>'].map((k) => (
-                        <option key={k}>{k}</option>
-                      ))}
-                    </select>
-                    <input
-                      aria-label="指标阈值"
-                      type="number"
-                      step="any"
-                      value={r.value}
-                      onChange={(e) => row(i, { value: +e.target.value })}
-                    />
-                    <button
-                      aria-label="删除条件"
-                      onClick={() =>
-                        change({ rules: s.rules.filter((_, j) => i !== j) })
-                      }
-                    >
-                      ×
-                    </button>
-                  </div>
+          )}
+          {error && (
+            <div role="alert" className="warning">
+              {error}{' '}
+              <button className="plain" onClick={() => fail('')}>
+                关闭
+              </button>
+            </div>
+          )}
+          {status && (
+            <div className="note" role="status">
+              {status}
+            </div>
+          )}
+          {home && (
+            <section className="welcome">
+              <h1>想找什么样的股票？</h1>
+              <p>用一句话描述你的想法，或从下面的例子开始。</p>
+              {composer}
+              <div className="spread galleryHeading">
+                <h2>试试这些思路</h2>
+                <span className="muted">点击查看筛选条件</span>
+              </div>
+              <div className="gallery">
+                {ideas.map(([caption, desc, q], i) => (
+                  <button key={caption} onClick={() => start(q, caption)}>
+                    <strong>
+                      {caption}
+                      <ArrowUpRight />
+                    </strong>
+                    <span>{desc}</span>
+                    <MiniChart i={i} />
+                  </button>
                 ))}
+              </div>
+              <div className="walk">
+                <span>
+                  <Sparkles />
+                  理解想法
+                </span>
+                <ChevronRight />
+                <span>确认选股</span>
+                <ChevronRight />
+                <span>历史验证</span>
+                <ChevronRight />
+                <span>模拟交易</span>
+              </div>
+            </section>
+          )}
+          {tab === 4 && (
+            <section className="box">
+              <div className="spread">
+                <h2>我的策略</h2>
+                <button
+                  onClick={() => {
+                    newIdea()
+                  }}
+                >
+                  新建选股
+                </button>
+              </div>
+              {draft && (
                 <div className="spread">
                   <button
-                    onClick={() =>
-                      change({
-                        rules: [
-                          ...s.rules,
-                          { metric: 'close', op: '>', value: 0, days: 20 },
-                        ],
-                      })
-                    }
+                    onClick={() => lock('载入草稿', () => loadDraft(draft))}
                   >
-                    ＋ 添加条件
+                    {draft.name} · 继续编辑草稿
                   </button>
                   <button
                     onClick={() => {
-                      change(preset)
-                      input(idea)
-                      ask([])
-                      tell([])
+                      persist('draft', null)
+                      setDraft(undefined)
                     }}
                   >
-                    恢复示例
+                    删除草稿
                   </button>
                 </div>
-                <p className="muted">
-                  振幅用最高价除以最低价减一。前高不含今天。相对强度以样本市场涨幅中位数为参照。百分比按百分值输入。
-                </p>
-                <details>
-                  <summary>我的默认偏好</summary>
-                  <p className="muted">
-                    仅在本浏览器保存筛选条件与排序权重。不会记住资金、账户或案例；载入前可撤销编辑。
-                  </p>
+              )}
+              {!lib.versions.length && (
+                <p>确认选股后，你可以在这里重新查看结果和回测。</p>
+              )}
+              {lib.versions.map((v) => (
+                <div className="libraryRow" key={v.id}>
+                  <div>
+                    <h3>{v.name}</h3>
+                    <p className="muted">
+                      {v.source === 'demo' ? '合成' : '本地'} · {v.asof} ·{' '}
+                      {v.strategy.rules.length} 条条件 ·{' '}
+                      {v.strategy.cases.length} 个案例 · {v.id}
+                    </p>
+                    {v.parent && (
+                      <span className="muted">基于版本 {v.parent}</span>
+                    )}
+                  </div>
+                  <button onClick={() => chooseVersion(v)}>
+                    查看结果 <ChevronRight />
+                  </button>
+                </div>
+              ))}
+            </section>
+          )}
+          {tab === 5 && (
+            <section className="box">
+              <h2>自选股</h2>
+              <p className="muted">
+                记录加入时的收盘价与入选版本。仅保存在当前浏览器。
+              </p>
+              {!stars.length && <p>在候选名单点星号，就能把股票留在这里。</p>}
+              {stars.map((q, i) => (
+                <div className="libraryRow" key={i}>
+                  <strong>{q.code}</strong>
+                  <span>
+                    {q.source === 'demo' ? '合成' : '本地'} · {q.date} ·{' '}
+                    {q.price} 元
+                  </span>
                   <div className="row">
                     <button
                       onClick={() => {
-                        const next = JSON.stringify({ ...s, cases: [] })
-                        localStorage.setItem('lens-pref', next)
-                        remember(next)
-                        tell(['当前条件已记住'])
+                        const v = lib.versions.find((v) => v.id === q.id)
+                        if (v) chooseVersion(v)
+                        else fail('原版本不可用')
                       }}
                     >
-                      记住当前条件
+                      查看策略
                     </button>
                     <button
-                      disabled={!pref}
-                      onClick={() =>
-                        change({ ...JSON.parse(pref), cases: s.cases })
-                      }
-                    >
-                      载入偏好
-                    </button>
-                    <button
-                      disabled={!pref}
                       onClick={() => {
-                        localStorage.removeItem('lens-pref')
-                        remember('')
+                        const next = stars.filter((x) => x !== q)
+                        persist('stars', next)
+                        setStars(next)
                       }}
                     >
-                      忘记偏好
+                      移除
                     </button>
                   </div>
-                </details>
-                <h3>候选排序与组合计划</h3>
-                <div className="settings">
-                  <label>
-                    排序方式
-                    <select
-                      value={s.rank}
-                      onChange={(e) => change({ rank: e.target.value })}
-                    >
-                      {Object.entries(rankLabels).map(([k, v]) => (
-                        <option key={k} value={k}>
-                          {v}
-                        </option>
-                      ))}
-                    </select>
-                  </label>
-                  <label>
-                    最多持有 / 只
+                </div>
+              ))}
+            </section>
+          )}
+          {tab === 6 && (
+            <section className="box">
+              <h2>行情与观察时间</h2>
+              <p>
+                更改行情或日期后，需要重新确认选股。切换数据源会清除当前草稿中的案例。
+              </p>
+              {configuration}
+              <p className="note">
+                {ds.dates[0]} 至 {last(ds.dates)} · 共 {ds.dates.length}{' '}
+                个交易日 · 最新日线有效 {ds.available} / {ds.codes.length} 只
+              </p>
+              <details>
+                <summary>数据字段与接入说明</summary>
+                <p>{ds.fields?.join('、')}</p>
+                <p>
+                  使用本地 CSV 或 HTTPS
+                  日线快照，导入后切换到本地日线库。请参阅项目内
+                  docs/AlphaLens.md。行情须包含完整的开高低收、成交量、日期和股票代码。
+                </p>
+              </details>
+              <h2>语言模型</h2>
+              <p>
+                {lib.model
+                  ? '已有模型配置。可在输入框选择使用大模型，发送描述和规则。'
+                  : '当前使用本地规则，可识别示例中的短语。配置大模型后可选择发送描述和筛选条件。'}
+              </p>
+              <div className="row">
+                <button onClick={() => open('settings')}>
+                  模型设置 <ArrowUpRight />
+                </button>
+                <button onClick={() => open('agent')}>分析工具</button>
+                <button
+                  className="primary"
+                  onClick={() =>
+                    show(
+                      saved ? stage : s.rules.length || s.cases.length ? 0 : -1,
+                    )
+                  }
+                >
+                  返回工作台
+                </button>
+              </div>
+            </section>
+          )}
+          {working && (
+            <>
+              {(saved || tab === 0) && (
+                <>
+                  <div className="spread hero">
                     <input
-                      type="number"
-                      value={s.count}
-                      onChange={(e) => change({ count: +e.target.value })}
-                    />
-                  </label>
-                  <label>
-                    回测交易日
-                    <input
-                      type="number"
-                      value={history}
+                      aria-label="策略名称"
+                      maxLength={50}
+                      value={name}
                       onChange={(e) => {
-                        period(+e.target.value)
+                        title(e.target.value)
                         resetResult()
                       }}
                     />
-                  </label>
-                  {(['cash', 'interval', 'stop'] as const).map((k) => (
-                    <label key={k}>
-                      {planLabels[k]}
-                      <input
-                        type="number"
-                        value={p[k]}
-                        onChange={(e) => {
-                          setP({ ...p, [k]: +e.target.value })
-                          resetResult()
-                        }}
-                      />
-                    </label>
-                  ))}
-                </div>
-                <details>
-                  <summary>费用与撮合假设</summary>
-                  <div className="settings">
-                    {(['fee', 'tax', 'slip', 'floor'] as const).map((k) => (
-                      <label key={k}>
-                        {planLabels[k]}
-                        <input
-                          type="number"
-                          value={p[k]}
-                          onChange={(e) => {
-                            setP({ ...p, [k]: +e.target.value })
-                            resetResult()
-                          }}
-                        />
-                      </label>
+                    <span className="muted">
+                      {saved ? '已保存 · ' + saved.id : '可编辑草稿'}　{when}{' '}
+                      收盘
+                    </span>
+                  </div>
+                  <div className="steps">
+                    {tabs.map((t, i) => (
+                      <button
+                        key={t}
+                        className={tab === i ? 'here' : ''}
+                        disabled={i > 0 && !saved}
+                        onClick={() => show(i)}
+                      >
+                        <span>{saved && i < tab ? <Check /> : i + 1}</span>
+                        {t}
+                      </button>
                     ))}
                   </div>
-                  <p>
-                    收盘计算等权目标，次日开盘按 100
-                    股取整交易。限价优先采用行情字段，否则按上游板块规则近似。未成交不补单。
-                  </p>
-                </details>
-                <div className="spread">
-                  <span className="muted">
-                    {ds.codes.length} 只样本 · {when} 收盘
-                  </span>
-                  <button
-                    className="primary"
-                    disabled={!!busy || !!unknown.length || !ds.codes.length}
-                    onClick={() => lock('执行筛选', screen)}
-                  >
-                    确认条件并选股 →
-                  </button>
-                </div>
-              </>
-            )}
-            {(tab === 1 || tab === 2) && !saved && (
-              <div className="note">
-                先确认条件并选股，生成可追溯的版本。{' '}
-                <button onClick={() => show(0)}>返回条件</button>
-              </div>
-            )}
-            {tab === 1 && saved && scan && (
-              <>
-                <div className="spread">
-                  <h2>命中 {scan.matches.length} 只</h2>
-                  <div className="row">
-                    <button onClick={() => exportPy(saved)}>导出 Python</button>
-                    <button
-                      onClick={() =>
-                        download(
-                          JSON.stringify(saved, null, 2),
-                          'strategy.json',
-                        )
-                      }
-                    >
-                      JSON
-                    </button>
-                    <button onClick={() => show(2)} className="primary">
-                      去回测 →
-                    </button>
-                  </div>
-                </div>
-                <p className="note">
-                  股票池 {scan.total}　可计算及逐层剩余{' '}
-                  {scan.funnel.join(' → ')}　必需字段缺失{' '}
-                  {scan.total - scan.funnel[0]} 只。
-                </p>
-                <p className="muted">
-                  {s.cases.length
-                    ? '案例相似度'
-                    : scan.trained
-                      ? '模型排序 · 训练样本 ' + scan.trained
-                      : rankLabels[s.rank as keyof typeof rankLabels]}
-                  ，分数不代表上涨概率。点击股票查看依据。版本快照{' '}
-                  {saved.snapshot}
-                </p>
-                <div className="row">
-                  <button
-                    onClick={() => {
-                      excluded(!exclude)
-                      turn(0)
-                    }}
-                  >
-                    {exclude ? '返回命中' : '查看排除样例'}
-                  </button>
-                  <button
-                    onClick={() =>
-                      download(JSON.stringify(scan.matches), 'matches.json')
-                    }
-                  >
-                    导出全部命中
-                  </button>
-                </div>
-                {!!scan.pair?.length && (
-                  <details>
-                    <summary>校准偏好 · 哪组特征更重要？</summary>
-                    <p className="muted">
-                      从前 30
-                      名中选出两种打分方式分歧较大的候选。选择后将对应维度的权重增加
-                      0.1，重新确认选股即可比较。若都不符合，可在下表标注反例。
+                </>
+              )}
+              <main className="box">
+                {tab === 0 &&
+                  s.cases.length > 0 &&
+                  !s.cases.some((c) => c.like) && (
+                    <p className="warning">
+                      只有反例还无法推断你喜欢的走势，请再添加一个正例。
                     </p>
-                    <div className="row">
-                      {scan.pair.map((q, i) => (
+                  )}
+                {tab === 0 && (
+                  <>
+                    {log.length > 0 && (
+                      <details className="origin">
+                        <summary>
+                          {log[log.length - 1].split('\n').slice(-1)[0]}
+                        </summary>
+                        <p style={{ whiteSpace: 'pre-line' }}>
+                          {log.join('\n')}
+                        </p>
+                        {notes.map((n, i) => (
+                          <p key={i} className="muted">
+                            {n}
+                          </p>
+                        ))}
+                      </details>
+                    )}
+                    {unknown.length > 0 && (
+                      <p className="muted">
+                        确认下面的问题后才能选股。你也可以直接在输入框中补充说明。
+                      </p>
+                    )}
+                    {unknown.map((n, i) => (
+                      <section key={i} className="question">
+                        <h3>{n}</h3>
+                        <div className="row">
+                          {n.includes('抗跌') && (
+                            <>
+                              <button onClick={() => choice(i, 'keep')}>
+                                {n.includes('启动') ? '看放量' : '看低波动'}
+                              </button>
+                              <button onClick={() => choice(i, 'relative')}>
+                                看相对抗跌
+                              </button>
+                              <button
+                                onClick={() =>
+                                  lock('试算两种理解', async () => {
+                                    const run = async (rules: Rule[]) =>
+                                      (
+                                        await call<{ codes: string[] }>(
+                                          'preview',
+                                          { ...job, strategy: { ...s, rules } },
+                                        )
+                                      ).codes
+                                    const [a, b] = await Promise.all([
+                                      run(s.rules),
+                                      run(
+                                        relative(
+                                          n.includes('启动') ? 'volume' : 'vol',
+                                        ),
+                                      ),
+                                    ])
+                                    compare({ a, b })
+                                  })
+                                }
+                              >
+                                先比较两组
+                              </button>
+                            </>
+                          )}
+                          {n.includes('上限') && (
+                            <>
+                              <button onClick={() => choice(i, 'keep')}>
+                                不设上限
+                              </button>
+                              <button onClick={() => choice(i, 'bound')}>
+                                最多 2.5 倍
+                              </button>
+                            </>
+                          )}
+                          {n.includes('主力动机') && (
+                            <button onClick={() => choice(i, 'proxy')}>
+                              用横盘和放量
+                            </button>
+                          )}
+                          {n.includes('指定修改') &&
+                            s.rules.map((r, j) => {
+                              const w =
+                                log[log.length - 1]?.match(
+                                  /(\d+)(日|个交易日|天|个月|月)/,
+                                )
+                              return (
+                                w &&
+                                ['range', 'ma', 'draw', 'return'].includes(
+                                  r.metric,
+                                ) && (
+                                  <button
+                                    key={j}
+                                    onClick={() => {
+                                      row(j, {
+                                        days:
+                                          +w[1] *
+                                          (w[2].includes('月') ? 20 : 1),
+                                      })
+                                      choice(i, label(r))
+                                    }}
+                                  >
+                                    {label(r)}
+                                  </button>
+                                )
+                              )
+                            })}
+                          <button
+                            className="plain"
+                            onClick={() => choice(i, 'skip')}
+                          >
+                            忽略这项要求
+                          </button>
+                        </div>
+                        {n.includes('抗跌') && options && (
+                          <p>
+                            当前解释 {options.a.length} 只，相对抗跌{' '}
+                            {options.b.length} 只，共有{' '}
+                            {
+                              options.a.filter((k) => options.b.includes(k))
+                                .length
+                            }{' '}
+                            只。仅第一组有{' '}
+                            {options.a
+                              .filter((k) => !options.b.includes(k))
+                              .slice(0, 3)
+                              .join('、') || '无'}
+                            ，仅第二组有{' '}
+                            {options.b
+                              .filter((k) => !options.a.includes(k))
+                              .slice(0, 3)
+                              .join('、') || '无'}
+                            。
+                          </p>
+                        )}
+                      </section>
+                    ))}
+                    <div className="spread">
+                      <h2>
+                        筛选条件 <small>{s.rules.length}</small>
+                      </h2>
+                      <div className="row">
                         <button
-                          key={q.code}
+                          disabled={!past.length}
+                          onClick={() => {
+                            setS(past[past.length - 1])
+                            setPast(past.slice(0, -1))
+                            resetResult()
+                          }}
+                        >
+                          撤销
+                        </button>
+                        <select
+                          value={s.join}
+                          onChange={(e) => change({ join: e.target.value })}
+                        >
+                          <option value="all">全部满足</option>
+                          <option value="any">任一满足</option>
+                        </select>
+                      </div>
+                    </div>
+                    {s.rules.map((r, i) => (
+                      <details className="sentence" key={i}>
+                        <summary>
+                          <span>{i + 1}</span>
+                          {explain(r, lib.fields)}
+                          <span className="tweak">
+                            修改 <ChevronRight />
+                          </span>
+                        </summary>
+                        <div className="rule" key={i}>
+                          <select
+                            aria-label="指标"
+                            value={r.metric}
+                            onChange={(e) => row(i, { metric: e.target.value })}
+                          >
+                            {Object.entries(lib.fields).map(([k, n]) => (
+                              <option key={k} value={k}>
+                                {n}
+                              </option>
+                            ))}
+                          </select>
+                          {['range', 'return', 'ma', 'draw'].includes(
+                            r.metric,
+                          ) ? (
+                            <label>
+                              <input
+                                aria-label="交易日窗口"
+                                type="number"
+                                value={r.days}
+                                onChange={(e) =>
+                                  row(i, { days: +e.target.value })
+                                }
+                              />{' '}
+                              日
+                            </label>
+                          ) : (
+                            <span className="muted">固定口径</span>
+                          )}
+                          <select
+                            aria-label="运算符"
+                            value={r.op}
+                            onChange={(e) => row(i, { op: e.target.value })}
+                          >
+                            {['<=', '<', '=', '>=', '>'].map((k) => (
+                              <option key={k}>{k}</option>
+                            ))}
+                          </select>
+                          <input
+                            aria-label="指标阈值"
+                            type="number"
+                            step="any"
+                            value={r.value}
+                            onChange={(e) => row(i, { value: +e.target.value })}
+                          />
+                          <button
+                            aria-label="删除条件"
+                            onClick={() =>
+                              change({
+                                rules: s.rules.filter((_, j) => i !== j),
+                              })
+                            }
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </details>
+                    ))}
+                    <div className="spread">
+                      <button
+                        onClick={() =>
+                          change({
+                            rules: [
+                              ...s.rules,
+                              { metric: 'close', op: '>', value: 0, days: 20 },
+                            ],
+                          })
+                        }
+                      >
+                        ＋ 添加条件
+                      </button>
+                      <button onClick={saveDraft}>
+                        <Bookmark />
+                        保存草稿
+                      </button>
+                    </div>
+                    {(!caseOpen || unknown.length > 0) && composer}
+                    <details
+                      open={caseOpen}
+                      onToggle={(e) => casesOpen(e.currentTarget.open)}
+                    >
+                      <summary>
+                        按历史走势找相似股{' '}
+                        {s.cases.length > 0 &&
+                          ' · ' + s.cases.length + ' 个案例'}
+                      </summary>
+                      <p className="muted">
+                        把喜欢的走势作为正例，想避开的走势作为反例。至少添加一个正例，再比较最近
+                        21 日走势。
+                      </p>
+                      <div className="row">
+                        <input
+                          aria-label="案例代码"
+                          list="codes"
+                          value={ticker}
+                          onChange={(e) => stock(e.target.value)}
+                          style={{ width: 98 }}
+                        />
+                        <datalist id="codes">
+                          {ds.codes.map((k) => (
+                            <option key={k}>{k}</option>
+                          ))}
+                        </datalist>
+                        <input
+                          aria-label="案例日期"
+                          type="date"
+                          value={caseDay}
+                          max={when}
+                          onChange={(e) => setCaseDay(e.target.value)}
+                        />
+                      </div>
+                      {caseOpen && (
+                        <CaseChart
+                          code={ticker}
+                          source={source}
+                          day={caseDay}
+                          dates={ds.dates.filter((x) => x <= when)}
+                          select={setCaseDay}
+                        />
+                      )}
+                      <div className="row">
+                        <button
+                          className="primary"
+                          onClick={() => example(ticker, caseDay, true)}
+                        >
+                          ＋ 正例
+                        </button>
+                        <button onClick={() => example(ticker, caseDay, false)}>
+                          − 反例
+                        </button>
+                      </div>
+                      {s.cases.map((c, i) => (
+                        <div key={i} className="spread">
+                          <span>
+                            {c.like ? '喜欢' : '排除'}　{c.code}　{c.day}
+                          </span>
+                          <button
+                            onClick={() =>
+                              change({
+                                cases: s.cases.filter((_, j) => j !== i),
+                              })
+                            }
+                          >
+                            移除
+                          </button>
+                        </div>
+                      ))}
+                      {s.cases.length > 0 && (
+                        <div className="row">
+                          <select
+                            value={s.match}
+                            onChange={(e) => change({ match: e.target.value })}
+                          >
+                            <option value="mean">共同点</option>
+                            <option value="best">最相似</option>
+                          </select>
+                          <label>
+                            走势权重{' '}
+                            <input
+                              type="number"
+                              min="0"
+                              max="1"
+                              step=".05"
+                              value={s.shape_weight ?? 0.55}
+                              onChange={(e) =>
+                                change({ shape_weight: +e.target.value })
+                              }
+                            />
+                          </label>
+                          <label>
+                            反例权重{' '}
+                            <input
+                              type="number"
+                              step=".1"
+                              min="0"
+                              max="2"
+                              value={s.penalty}
+                              onChange={(e) =>
+                                change({ penalty: +e.target.value })
+                              }
+                            />
+                          </label>
+                        </div>
+                      )}
+                    </details>
+                    <details
+                      className="advanced"
+                      open={advanced}
+                      onToggle={(e) => expand(e.currentTarget.open)}
+                    >
+                      <summary>高级设置 · 排序、模型和费用</summary>
+                      <div className="settings">
+                        <label>
+                          排序方式
+                          <select
+                            value={s.rank}
+                            onChange={(e) => change({ rank: e.target.value })}
+                          >
+                            {Object.entries(rankLabels).map(([k, v]) => (
+                              <option key={k} value={k}>
+                                {v}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label>
+                          最多持有 / 只
+                          <input
+                            type="number"
+                            value={s.count}
+                            onChange={(e) => change({ count: +e.target.value })}
+                          />
+                        </label>
+                      </div>
+                      {s.rank === 'model' && (
+                        <div className="note">
+                          <h3>训练前确认预测目标</h3>
+                          <p>
+                            每次只用当时已到期的样本训练。默认按 6
+                            个量价特征排序，模型得分不代表获利概率。案例与模型需要分开测试。
+                          </p>
+                          <div className="row">
+                            <input
+                              placeholder="例如，未来 20 日跑赢同期中位数"
+                              value={intent}
+                              onChange={(e) => objective(e.target.value)}
+                            />
+                            <button
+                              onClick={() => {
+                                const match = intent.match(
+                                  /(\d+)\s*(日|天|个交易日|个月)|一个月/,
+                                )
+                                const horizon = match
+                                  ? match[0] === '一个月'
+                                    ? 20
+                                    : +match[1] * (match[2] === '个月' ? 20 : 1)
+                                  : 0
+                                if (
+                                  !horizon ||
+                                  horizon < 2 ||
+                                  horizon > 120 ||
+                                  !/中位数|正收益|盈利/.test(intent) ||
+                                  /指数|大盘|不要|不想/.test(intent)
+                                ) {
+                                  fail(
+                                    '请指定 2 至 120 个交易日，目标支持正收益或跑赢同期样本中位数。',
+                                  )
+                                  return
+                                }
+                                change({
+                                  objective: intent.includes('中位数')
+                                    ? 'median'
+                                    : 'positive',
+                                })
+                                setP({ ...p, interval: horizon })
+                              }}
+                            >
+                              解析目标
+                            </button>
+                          </div>
+                          <label>
+                            目标{' '}
+                            <select
+                              value={s.objective || 'median'}
+                              onChange={(e) =>
+                                change({ objective: e.target.value })
+                              }
+                            >
+                              <option value="median">跑赢可评样本中位数</option>
+                              <option value="positive">净收益大于零</option>
+                            </select>
+                          </label>{' '}
+                          · 预测和调仓均为 {p.interval} 日
+                          <p>
+                            <label>
+                              <input
+                                type="checkbox"
+                                checked={!!s.factors}
+                                onChange={(e) =>
+                                  change({ factors: e.target.checked })
+                                }
+                              />{' '}
+                              增加量价交互、风险调整涨幅和短期动量差 3
+                              个衍生因子
+                            </label>
+                          </p>
+                        </div>
+                      )}
+                      <h3>模拟参数</h3>
+                      <div className="settings">
+                        <label>
+                          回测交易日
+                          <input
+                            type="number"
+                            value={history}
+                            onChange={(e) => {
+                              period(+e.target.value)
+                              resetResult()
+                            }}
+                          />
+                        </label>
+                        {(['cash', 'interval', 'stop'] as const).map((k) => (
+                          <label key={k}>
+                            {planLabels[k]}
+                            <input
+                              type="number"
+                              value={p[k]}
+                              onChange={(e) => {
+                                setP({ ...p, [k]: +e.target.value })
+                                resetResult()
+                              }}
+                            />
+                          </label>
+                        ))}
+                      </div>
+                      <details>
+                        <summary>费用与撮合假设</summary>
+                        <div className="settings">
+                          {(['fee', 'tax', 'slip', 'floor'] as const).map(
+                            (k) => (
+                              <label key={k}>
+                                {planLabels[k]}
+                                <input
+                                  type="number"
+                                  value={p[k]}
+                                  onChange={(e) => {
+                                    setP({ ...p, [k]: +e.target.value })
+                                    resetResult()
+                                  }}
+                                />
+                              </label>
+                            ),
+                          )}
+                        </div>
+                        <p>
+                          收盘计算等权目标，次日开盘按 100
+                          股取整交易。限价优先采用行情字段，否则按上游板块规则近似。未成交不补单。
+                        </p>
+                      </details>
+                    </details>
+                    <details>
+                      <summary>我的默认偏好</summary>
+                      <p className="muted">
+                        仅在本浏览器保存筛选条件与排序权重。不会记住资金、账户或案例；载入前可撤销编辑。
+                      </p>
+                      <div className="row">
+                        <button
+                          onClick={() => {
+                            const next = JSON.stringify({ ...s, cases: [] })
+                            localStorage.setItem('lens-pref', next)
+                            remember(next)
+                            tell(['当前条件已记住'])
+                          }}
+                        >
+                          记住当前条件
+                        </button>
+                        <button
+                          disabled={!pref}
                           onClick={() =>
-                            change({
-                              shape_weight: Math.min(
-                                1,
-                                Math.max(
-                                  0,
-                                  Math.round(
-                                    ((s.shape_weight ?? 0.55) +
-                                      (i ? -0.1 : 0.1)) *
-                                      100,
-                                  ) / 100,
-                                ),
-                              ),
-                            })
+                            change({ ...JSON.parse(pref), cases: s.cases })
                           }
                         >
-                          <Spark q={q} />
-                          {q.code} · {i ? '更重指标' : '更重走势'}
+                          载入偏好
                         </button>
-                      ))}
-                    </div>
-                  </details>
-                )}
-                {!rows.length ? (
-                  <p className="note">
-                    没有符合项。可回到条件页核对阈值或查看排除样例。
-                  </p>
-                ) : (
-                  <>
-                    <div className="scroll">
-                      <table>
-                        <thead>
-                          <tr>
-                            <th>序号</th>
-                            <th>代码</th>
-                            <th>近 21 日</th>
-                            <th>收盘</th>
-                            <th>分数</th>
-                            <th>反馈</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {rows.slice(page * 10, page * 10 + 10).map((q, i) => (
-                            <QuoteRow
-                              key={q.code}
-                              {...{
-                                q,
-                                example,
-                                when,
-                                detail,
-                                inspect,
-                                s,
-                                label,
-                              }}
-                              n={i + 1 + page * 10}
-                            />
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                    <div className="spread">
-                      <button disabled={!page} onClick={() => turn(page - 1)}>
-                        上一页
-                      </button>
-                      <span>
-                        {page + 1} / {Math.ceil(rows.length / 10)}
-                      </span>
+                        <button
+                          disabled={!pref}
+                          onClick={() => {
+                            localStorage.removeItem('lens-pref')
+                            remember('')
+                          }}
+                        >
+                          忘记偏好
+                        </button>
+                      </div>
+                    </details>
+                    <div className="spread actions">
                       <button
-                        disabled={page * 10 + 10 >= rows.length}
-                        onClick={() => turn(page + 1)}
+                        disabled={
+                          !!unknown.length ||
+                          (!s.rules.length && !s.cases.length)
+                        }
+                        onClick={() =>
+                          lock('预览', async () =>
+                            preview(
+                              (await call<{ codes: string[] }>('preview', job))
+                                .codes.length,
+                            ),
+                          )
+                        }
                       >
-                        下一页
+                        {checking == null
+                          ? '预览入选数量'
+                          : '预计入选 ' + checking + ' 只'}
+                      </button>
+                      <button
+                        className="primary"
+                        disabled={
+                          !!busy ||
+                          !!unknown.length ||
+                          !ds.codes.length ||
+                          (s.cases.length > 0 &&
+                            !s.cases.some((c) => c.like)) ||
+                          (!s.rules.length &&
+                            !s.cases.length &&
+                            s.rank !== 'model')
+                        }
+                        onClick={() => lock('执行筛选', screen)}
+                      >
+                        确认条件并选股 <ArrowRight />
                       </button>
                     </div>
                   </>
                 )}
-              </>
-            )}
-            {tab === 2 && saved && (
-              <>
-                <div className="spread">
-                  <h2>历史回放</h2>
-                  <button
-                    disabled={!!busy}
-                    className="primary"
-                    onClick={() =>
-                      lock('按历史时点逐期计算', async () =>
-                        review(
-                          await call<Report>('backtest', { version: saved.id }),
-                        ),
-                      )
-                    }
-                  >
-                    {report ? '重跑回测' : '确认计划并回测'}
-                  </button>
-                </div>
-                <p>
-                  {p.cash.toLocaleString()} 元 · 最多 {s.count} 只 · 每{' '}
-                  {p.interval} 日等权调仓 · 最近至多 {history} 个交易日
-                </p>
-                <p className="muted">
-                  次日开盘模拟成交，佣金、卖出税和滑点分别为万分之 {p.fee}、
-                  {p.tax} 和 {p.slip}，最低佣金 {p.floor}{' '}
-                  元。案例回测从最后一个案例日期开始。
-                </p>
-                {report && <Results data={report} />}
-                {report && (
-                  <details>
-                    <summary>AI 复盘与新假设</summary>
-                    <p>
-                      仅发送规则、回测指标和同版虚拟账户汇总。不会发送代码清单、持仓明细或资金余额。新建议只填入输入框。
-                    </p>
-                    <button
-                      disabled={!lib.model || !!busy}
-                      onClick={() =>
-                        lock('复盘中', async () =>
-                          diagnosis(
-                            await call('diagnosis', { version: saved.id }),
-                          ),
-                        )
-                      }
-                    >
-                      {lib.model ? '发送汇总并生成复盘' : '需先配置模型'}
-                    </button>
-                    {analysis && (
-                      <>
-                        <p>{analysis.findings.join(' ')}</p>
-                        <p>待验证假设　{analysis.hypothesis}</p>
-                        <p>{analysis.change}</p>
-                        <button
-                          onClick={() => {
-                            input(analysis.change)
-                            edit(true)
-                            show(0)
-                          }}
-                        >
-                          作为新草稿提问
+                {tab === 1 && saved && scan && (
+                  <>
+                    <div className="spread">
+                      <h2>
+                        {exclude
+                          ? '未入选 ' + scan.excluded.length + ' 只'
+                          : '命中 ' + scan.matches.length + ' 只'}
+                      </h2>
+                      <div className="row">
+                        <button onClick={() => exportPy(saved)}>
+                          导出 Python
                         </button>
-                      </>
-                    )}
-                  </details>
-                )}
-                <button onClick={() => show(3)}>选择模拟模式 →</button>
-              </>
-            )}
-            {tab === 3 && (
-              <>
-                {saved && (
-                  <details open={!d}>
-                    <summary>用当前版本新建模拟账户</summary>
-                    <p>
-                      {saved.name}　{p.cash.toLocaleString()} 元　{saved.asof}
-                      　最多 {s.count} 只，每 {p.interval} 日调仓
+                        <button
+                          onClick={() =>
+                            download(
+                              JSON.stringify(saved, null, 2),
+                              'strategy.json',
+                            )
+                          }
+                        >
+                          JSON
+                        </button>
+                        <button onClick={() => show(2)} className="primary">
+                          验证历史表现 →
+                        </button>
+                      </div>
+                    </div>
+                    <p className="note">
+                      股票池 {scan.total}　可计算及逐层剩余{' '}
+                      {scan.funnel.join(' → ')}　必需字段缺失{' '}
+                      {scan.total - scan.funnel[0]} 只。
                     </p>
                     <p className="muted">
-                      新账户只使用虚拟资金。仅最新快照可启动，不继承回测仓位。自动模式按计划提交，无需逐笔审批。本地自动账户在服务运行且日线已更新时每分钟检查一次。演示账户手动推进日期。
+                      {s.cases.length
+                        ? '案例相似度'
+                        : scan.trained
+                          ? '模型排序 · 训练样本 ' + scan.trained
+                          : rankLabels[s.rank as keyof typeof rankLabels]}
+                      ，分数不代表上涨概率。点击股票查看依据。版本快照{' '}
+                      {saved.snapshot}
                     </p>
                     <div className="row">
-                      <select
-                        value={mode}
-                        onChange={(e) => {
-                          choose(e.target.value)
-                          authorize(false)
+                      <button
+                        onClick={() => {
+                          excluded(!exclude)
+                          turn(0)
                         }}
                       >
-                        {Object.entries(modes).map(([k, v]) => (
-                          <option key={k} value={k}>
-                            {v}
-                          </option>
-                        ))}
-                      </select>
-                      <label>
-                        <input
-                          type="checkbox"
-                          checked={consent}
-                          onChange={(e) => authorize(e.target.checked)}
-                        />{' '}
-                        确认此计划和模拟模式
-                      </label>
+                        {exclude ? '返回命中' : '查看未入选'}
+                      </button>
                       <button
-                        className="primary"
-                        disabled={!consent || !!busy}
                         onClick={() =>
-                          lock('生成模拟计划', async () => {
-                            update(
-                              await call<Account>('start', {
-                                version: saved.id,
-                                mode,
-                                confirmed: true,
-                                nonce,
-                              }),
+                          download(JSON.stringify(scan.matches), 'matches.json')
+                        }
+                      >
+                        导出全部命中
+                      </button>
+                    </div>
+                    {scan.model && (
+                      <details>
+                        <summary>
+                          本次模型 · {scan.model.dates.length} 个训练日
+                        </summary>
+                        <p>
+                          {scan.model.dates.slice(-1)} 至 {scan.model.dates[0]}
+                          ，预测 {scan.model.horizon} 日
+                          {scan.model.objective === 'positive'
+                            ? '盈利'
+                            : '跑赢中位数'}
+                          ，按信号日等权拟合。标准化系数如下。
+                        </p>
+                        {scan.model.names.map((n, i) => (
+                          <p key={n}>
+                            {n}　{scan.model!.weights[i].toFixed(3)}
+                          </p>
+                        ))}
+                        <button
+                          onClick={() =>
+                            download(
+                              JSON.stringify(scan.model, null, 2),
+                              'model.json',
                             )
-                            renew(crypto.randomUUID())
-                            authorize(false)
-                          })
-                        }
-                      >
-                        启动模拟
-                      </button>
-                    </div>
-                  </details>
+                          }
+                        >
+                          导出模型参数
+                        </button>
+                      </details>
+                    )}
+                    {saved.parent &&
+                      lib.versions.some(
+                        (v) =>
+                          v.id === saved.parent &&
+                          v.snapshot === saved.snapshot &&
+                          v.asof === saved.asof,
+                      ) && (
+                        <details>
+                          <summary>与上一版本比较</summary>
+                          <button
+                            onClick={() =>
+                              lock('对照上一版本', async () =>
+                                setPrevious(
+                                  (
+                                    await call<{ result: Scan }>(
+                                      'run/' + saved.parent,
+                                    )
+                                  ).result,
+                                ),
+                              )
+                            }
+                          >
+                            比较两份名单
+                          </button>
+                          {previous && (
+                            <p>
+                              同一日期与快照 · 新增{' '}
+                              {scan.matches
+                                .filter(
+                                  (q) =>
+                                    !previous.matches.some(
+                                      (r) => q.code === r.code,
+                                    ),
+                                )
+                                .map((q) => q.code)
+                                .join('、') || '无'}
+                              ，移除{' '}
+                              {previous.matches
+                                .filter(
+                                  (q) =>
+                                    !scan.matches.some(
+                                      (r) => q.code === r.code,
+                                    ),
+                                )
+                                .map((q) => q.code)
+                                .join('、') || '无'}
+                              。
+                            </p>
+                          )}
+                        </details>
+                      )}
+                    {!scan.matches.length &&
+                      scan.relax?.map(
+                        (x) =>
+                          x.count > 0 && (
+                            <p key={x.index}>
+                              去掉“{explain(s.rules[x.index], lib.fields)}
+                              ”可新增 {x.count} 只。{' '}
+                              <button
+                                onClick={() =>
+                                  change({
+                                    rules: s.rules.filter(
+                                      (_, i) => i !== x.index,
+                                    ),
+                                  })
+                                }
+                              >
+                                试改草稿
+                              </button>
+                            </p>
+                          ),
+                      )}
+                    <label className="search">
+                      <Search />
+                      <input
+                        aria-label="筛选代码"
+                        placeholder="按股票代码查找"
+                        value={query}
+                        onChange={(e) => {
+                          search(e.target.value)
+                          turn(0)
+                        }}
+                      />
+                    </label>
+                    {!!scan.pair?.length && (
+                      <details>
+                        <summary>校准偏好 · 哪组特征更重要？</summary>
+                        <p className="muted">
+                          从前 30
+                          名中选出两种打分方式分歧较大的候选。选择后将对应维度的权重增加
+                          0.1，重新确认选股即可比较。若都不符合，可在下表标注反例。
+                        </p>
+                        <div className="row">
+                          {scan.pair.map((q, i) => (
+                            <button
+                              key={q.code}
+                              onClick={() =>
+                                change({
+                                  shape_weight: Math.min(
+                                    1,
+                                    Math.max(
+                                      0,
+                                      Math.round(
+                                        ((s.shape_weight ?? 0.55) +
+                                          (i ? -0.1 : 0.1)) *
+                                          100,
+                                      ) / 100,
+                                    ),
+                                  ),
+                                })
+                              }
+                            >
+                              <Spark q={q} />
+                              {q.code} · {i ? '更重指标' : '更重走势'}
+                            </button>
+                          ))}
+                        </div>
+                      </details>
+                    )}
+                    {!rows.length ? (
+                      <p className="note">
+                        没有符合项。可回到条件页核对阈值或查看未入选。
+                      </p>
+                    ) : (
+                      <>
+                        <div className="scroll">
+                          <table className="candidates">
+                            <thead>
+                              <tr>
+                                <th>序号</th>
+                                <th>代码</th>
+                                <th>近 21 日</th>
+                                <th>收盘</th>
+                                <th>分数</th>
+                                <th>反馈</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              {rows
+                                .slice(page * 10, page * 10 + 10)
+                                .map((q, i) => (
+                                  <QuoteRow
+                                    key={q.code}
+                                    {...{
+                                      q,
+                                      favorite,
+                                      marked: stars.some(
+                                        (x) =>
+                                          x.source === source &&
+                                          x.code === q.code,
+                                      ),
+                                      example,
+                                      when,
+                                      detail,
+                                      inspect,
+                                      s,
+                                      label,
+                                    }}
+                                    n={i + 1 + page * 10}
+                                  />
+                                ))}
+                            </tbody>
+                          </table>
+                        </div>
+                        <div className="spread">
+                          <button
+                            disabled={!page}
+                            onClick={() => turn(page - 1)}
+                          >
+                            上一页
+                          </button>
+                          <span>
+                            {page + 1} / {Math.ceil(rows.length / 10)}
+                          </span>
+                          <button
+                            disabled={page * 10 + 10 >= rows.length}
+                            onClick={() => turn(page + 1)}
+                          >
+                            下一页
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </>
                 )}
-                {!saved && !d && (
-                  <p className="note">尚未创建模拟账户，请先确认条件并选股。</p>
-                )}
-                {d && (
+                {tab === 2 && saved && (
                   <>
-                    <div className="row">
-                      <select
-                        aria-label="切换账户"
-                        value={d.id}
-                        onChange={(e) => focus(e.target.value)}
-                      >
-                        {lib.accounts.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.name} / {a.id.slice(-6)}
-                          </option>
-                        ))}
-                      </select>
-                      <button
-                        onClick={() =>
-                          lock('同步账户', async () => {
-                            await reload()
-                          })
-                        }
-                      >
-                        刷新
-                      </button>
-                    </div>
-                    <Paper
-                      key={d.id}
-                      account={d}
-                      disabled={!!busy}
-                      version={lib.versions.find((v) => v.id === d.version)!}
-                      action={(r) =>
-                        lock('更新虚拟账户', async () =>
-                          update(
-                            await call<Account>('account', {
-                              id: d.id,
-                              rev: d.rev,
-                              ...r,
+                    <h2>入选后表现如何？</h2>
+                    <p className="muted">
+                      每 {p.interval} 个交易日取前 {s.count} 只，观察{' '}
+                      {p.interval} 日后的表现。只跟踪信号，不动用模拟账户。
+                    </p>
+                    <button
+                      onClick={() =>
+                        lock('研究到期信号', async () =>
+                          study(
+                            await call<Signals>('signals', {
+                              version: saved.id,
                             }),
                           ),
                         )
                       }
+                    >
+                      查看信号表现
+                    </button>
+                    {signals && <SignalResults v={signals} />}
+                    <Forward
+                      key={saved.id}
+                      version={saved}
+                      latest={last(ds.dates)}
                     />
+                    <hr />
+                    <div className="spread">
+                      <h2>组合回测</h2>
+                      <button
+                        onClick={() =>
+                          editPlan(
+                            replan ? undefined : { plan: p, days: history },
+                          )
+                        }
+                      >
+                        {replan ? '放弃更改' : '修改计划'}
+                      </button>
+                    </div>
+                    {replan && (
+                      <section className="question">
+                        <h3>调整回测计划</h3>
+                        <div className="settings">
+                          <label>
+                            回测交易日
+                            <input
+                              type="number"
+                              min="5"
+                              max="1250"
+                              value={replan.days}
+                              onChange={(e) =>
+                                editPlan({ ...replan, days: +e.target.value })
+                              }
+                            />
+                          </label>
+                          {(Object.keys(planLabels) as (keyof Plan)[]).map(
+                            (k) => (
+                              <label key={k}>
+                                {planLabels[k]}
+                                <input
+                                  type="number"
+                                  value={replan.plan[k]}
+                                  onChange={(e) =>
+                                    editPlan({
+                                      ...replan,
+                                      plan: {
+                                        ...replan.plan,
+                                        [k]: +e.target.value,
+                                      },
+                                    })
+                                  }
+                                />
+                              </label>
+                            ),
+                          )}
+                        </div>
+                        <p>
+                          修改持有期或资金可能影响模型训练。保存时会重算候选。
+                        </p>
+                        <button
+                          className="primary"
+                          onClick={() => lock('保存计划', applyPlan)}
+                        >
+                          另存并更新候选
+                        </button>
+                      </section>
+                    )}
+                    <p>
+                      {p.cash.toLocaleString()} 元 · 最多 {s.count} 只 · 每{' '}
+                      {p.interval} 日等权调仓 · 最近至多 {history} 个交易日
+                    </p>
+                    <p className="muted">
+                      次日开盘模拟成交，佣金、卖出税和滑点分别为万分之 {p.fee}、
+                      {p.tax} 和 {p.slip}，最低佣金 {p.floor}{' '}
+                      元。案例回测从最后一个案例的下一交易日开始。
+                    </p>
+                    <button
+                      disabled={!!busy || !!replan}
+                      className="primary"
+                      onClick={() =>
+                        lock('按历史时点逐期计算', async () =>
+                          review(
+                            await call<Report>('backtest', {
+                              version: saved.id,
+                            }),
+                          ),
+                        )
+                      }
+                    >
+                      {report ? '重跑回测' : '确认计划并回测'}
+                    </button>
+                    {report && (
+                      <div className="spread">
+                        <p className="muted">
+                          历史表现仅用于研究，不保证未来收益。
+                        </p>
+                        <button className="primary" onClick={() => show(3)}>
+                          选择模拟模式 →
+                        </button>
+                      </div>
+                    )}
+                    {report && <Results data={report} />}
+                    {report && (
+                      <details>
+                        <summary>成本加倍会怎样？</summary>
+                        <button
+                          onClick={() =>
+                            lock('重跑双倍成本', async () =>
+                              setStress(
+                                await call<Report>('stress', {
+                                  version: saved.id,
+                                }),
+                              ),
+                            )
+                          }
+                        >
+                          试算双倍成本
+                        </button>
+                        {stress && (
+                          <p>
+                            佣金、最低佣金、税和滑点同时翻倍，当前策略收益从{' '}
+                            {pct(report.b.net)} 变为 {pct(stress.b.net)}
+                            ，最大回撤从 {pct(report.b.drawdown)} 变为{' '}
+                            {pct(stress.b.drawdown)}。原报告保持不变。
+                          </p>
+                        )}
+                      </details>
+                    )}
+                    {report && (
+                      <details>
+                        <summary>AI 复盘与新假设</summary>
+                        <p>
+                          仅发送规则、回测指标和同版虚拟账户汇总。不会发送代码清单、持仓明细或资金余额。新建议只填入输入框。
+                        </p>
+                        <button
+                          disabled={!lib.model || !!busy}
+                          onClick={() =>
+                            lock('复盘中', async () =>
+                              diagnosis(
+                                await call('diagnosis', { version: saved.id }),
+                              ),
+                            )
+                          }
+                        >
+                          {lib.model ? '发送汇总并生成复盘' : '需先配置模型'}
+                        </button>
+                        {analysis && (
+                          <>
+                            <p>{analysis.findings.join(' ')}</p>
+                            <p>待验证假设　{analysis.hypothesis}</p>
+                            <p>{analysis.change}</p>
+                            <button
+                              onClick={() => {
+                                input(analysis.change)
+                                edit(true)
+                                show(0)
+                              }}
+                            >
+                              作为新草稿提问
+                            </button>
+                          </>
+                        )}
+                      </details>
+                    )}
+                    {!report && (
+                      <button onClick={() => show(3)}>选择模拟模式 →</button>
+                    )}
                   </>
                 )}
-              </>
-            )}
-          </main>
+                {tab === 3 && (
+                  <>
+                    {saved && (
+                      <details open={!d}>
+                        <summary>用当前版本新建模拟账户</summary>
+                        <p>
+                          {saved.name}　{p.cash.toLocaleString()} 元　
+                          {saved.asof}
+                          　最多 {s.count} 只，每 {p.interval} 日调仓
+                        </p>
+                        <p className="muted">
+                          新账户只使用虚拟资金。仅最新快照可启动，不继承回测仓位。自动模式按计划提交，无需逐笔审批。本地自动账户在服务运行且日线已更新时每分钟检查一次。演示账户手动推进日期。
+                        </p>
+                        <p>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={shadow}
+                              onChange={(e) => {
+                                mirror(e.target.checked)
+                                authorize(false)
+                              }}
+                            />{' '}
+                            同步建立规则对照账户，比较按原规则自动模拟的表现
+                          </label>
+                        </p>
+                        <p>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={daily}
+                              onChange={(e) => {
+                                subscribe(e.target.checked)
+                                authorize(false)
+                              }}
+                            />{' '}
+                            每次同步日线时更新观察名单，不改变调仓频率
+                          </label>
+                        </p>
+                        <div className="row">
+                          <select
+                            aria-label="模拟模式"
+                            value={mode}
+                            onChange={(e) => {
+                              choose(e.target.value)
+                              authorize(false)
+                            }}
+                          >
+                            {Object.entries(modes).map(([k, v]) => (
+                              <option key={k} value={k}>
+                                {v}
+                              </option>
+                            ))}
+                          </select>
+                          <label>
+                            <input
+                              type="checkbox"
+                              checked={consent}
+                              onChange={(e) => authorize(e.target.checked)}
+                            />{' '}
+                            确认此计划和模拟模式
+                          </label>
+                          <button
+                            className="primary"
+                            disabled={!consent || !!busy}
+                            onClick={() =>
+                              lock('生成模拟计划', async () => {
+                                update(
+                                  await call<Account>('start', {
+                                    version: saved.id,
+                                    mode,
+                                    confirmed: true,
+                                    shadow,
+                                    daily,
+                                    nonce,
+                                  }),
+                                )
+                                renew(crypto.randomUUID())
+                                authorize(false)
+                              })
+                            }
+                          >
+                            启动模拟
+                          </button>
+                        </div>
+                      </details>
+                    )}
+                    {!saved && !d && (
+                      <p className="note">
+                        尚未创建模拟账户，请先确认条件并选股。
+                      </p>
+                    )}
+                    {d && (
+                      <>
+                        <div className="row">
+                          <select
+                            aria-label="切换账户"
+                            value={d.id}
+                            onChange={(e) => focus(e.target.value)}
+                          >
+                            {lib.accounts.map((a) => (
+                              <option key={a.id} value={a.id}>
+                                {a.name} / {a.id.slice(-6)}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            onClick={() =>
+                              lock('同步账户', async () => {
+                                await reload()
+                              })
+                            }
+                          >
+                            刷新
+                          </button>
+                        </div>
+                        <VersionSwitch
+                          key={d.id + ':' + d.rev}
+                          d={d}
+                          versions={lib.versions}
+                          onChange={update}
+                        />
+                        <Paper
+                          key={d.id}
+                          account={d}
+                          disabled={!!busy}
+                          version={lib.versions.find(
+                            (v) => v.id === d.version,
+                          )!}
+                          action={(r) =>
+                            lock('更新虚拟账户', async () =>
+                              update(
+                                await call<Account>('account', {
+                                  id: d.id,
+                                  rev: d.rev,
+                                  ...r,
+                                }),
+                              ),
+                            )
+                          }
+                        />
+                      </>
+                    )}
+                  </>
+                )}
+                {saved && (tab === 1 || tab === 2) && (
+                  <details>
+                    <summary>继续用一句话调整或提问</summary>
+                    {composer}
+                  </details>
+                )}
+              </main>
+            </>
+          )}
         </div>
-        <footer>
-          AlphaLens　基于 Stock Analyzer　/　研究与模拟用途　/　
-          {source === 'demo'
-            ? '合成样本只用于测试流程'
-            : '按导入数据计算，注意历史股票池及复权口径'}
-        </footer>
       </div>
     </div>
   )
 }
 function QuoteRow({
   q,
+  favorite,
+  marked,
   example,
   when,
   detail,
@@ -1166,6 +2336,8 @@ function QuoteRow({
   n,
 }: {
   q: Quote
+  favorite: (q: Quote) => void
+  marked: boolean
   example: (c: string, d: string, l: boolean) => void
   when: string
   detail: string
@@ -1177,7 +2349,17 @@ function QuoteRow({
   return (
     <>
       <tr>
-        <td>{n}</td>
+        <td>
+          {n}{' '}
+          <button
+            className="plain"
+            aria-pressed={marked}
+            aria-label={(marked ? '移出自选 ' : '加入自选 ') + q.code}
+            onClick={() => favorite(q)}
+          >
+            <Star fill={marked ? '#efae39' : 'none'} />
+          </button>
+        </td>
         <td>
           <button onClick={() => inspect(detail === q.code ? '' : q.code)}>
             {q.code} ⌄
@@ -1196,6 +2378,20 @@ function QuoteRow({
       {detail === q.code && (
         <tr>
           <td colSpan={6}>
+            <p className="muted">
+              收盘 {q.price ?? '缺失'} · 排序分{' '}
+              {q.score?.toFixed(3) ?? '不可计算'}
+            </p>
+            {q.case && (
+              <p>
+                最像 {q.case.closest}，正例得分 {q.case.positive.toFixed(3)}。
+                {q.case.counter &&
+                  '最接近反例 ' +
+                    q.case.counter +
+                    '，扣除 ' +
+                    q.case.penalty.toFixed(3)}
+              </p>
+            )}
             {s.rules.map((r, i) => (
               <p key={i}>
                 {q.values[i] === null

@@ -67,6 +67,8 @@ class Strategy(Strict):
     cases: list[Case] = Field(default_factory=list, max_length=25)
     match: Literal["mean", "best"] = "mean"
     shape_weight: float = Field(default=0.55, ge=0, le=1)
+    objective: Literal["median", "positive"] = "median"
+    factors: bool = False
     penalty: float = Field(default=0.5, ge=0, le=2)
 
     @model_validator(mode="after")
@@ -156,9 +158,26 @@ def local_parse(req):
             rules.append(new)
         notes.append(f"“{part}” → {FIELDS[key]} {op} {val:g}")
 
+    last_metric = ""
     for part in re.split(r"[,，。；;、\n]|并且|同时|而且|以及|但是|且", req.text):
         part = re.sub(r"\s+", "", part)
         if not part:
+            continue
+        if not last_metric and rules:
+            last_metric = {"cap": "市值", "volume": "量比", "return": "涨幅", "pe": "市盈率"}.get(rules[-1].metric, "")
+        if re.match(r"(?:低于|大于|小于|超过|高于|至少|至多|不超过|不低于|不高于|[<>])", part):
+            part = last_metric + part
+        last_metric = next((x for x in ["市值", "量比", "涨幅", "市盈率", "换手率", "股价"] if x in part), "")
+        if "收盘没过" in part or part == "收盘不突破":
+            add("high", "<=", 1)
+            continue
+        if "盘中冲过没关系" in part and "收盘" in req.text:
+            continue
+        if "错杀" in part:
+            pending.append("“错杀”指近期跌幅较大，还是估值处于自身低位？当前可用区间涨幅，无法直接判断错杀。")
+            continue
+        if "吸筹" in part:
+            pending.append("日线无法判断主力动机。是否改用横盘和放量作为观察条件？")
             continue
         if re.search(
             "或|吸筹|错杀|一定|保证|涨停|行业|剔除|亏损|交易(?!日)|回测|建仓|买入|卖出|帮我买|排除|ST|股息|财报|分红|不放量|不是|非银",
@@ -193,12 +212,19 @@ def local_parse(req):
             n = re.search(r"(\d+(?:\.\d+)?)%", part)
             add("range", "<" if re.search("低于|小于|<(?!=)", part) else "<=", float(n[1]) if n else 25, days or 60)
         if re.search("放量|量比|启动", part):
-            n = re.search(r"(\d+(?:\.\d+)?)倍", part)
-            if re.search("上限|不高于|低于|小于|不超过|<", part) and n:
+            if "量比" in part and re.search(r"量比(?:等于|=(?!=))", part):
+                equal = re.search(r"(?:等于|=)([0-9.]+)", part)
+                if equal:
+                    add("volume", "=", float(equal[1]))
+                    continue
+            n = re.search(r"(\d+(?:\.\d+)?)倍", part) or re.search(
+                r"(?:于|比|过|少|多|改为|改成|[<>=≤≥])(\d+(?:\.\d+)?)", part
+            )
+            if re.search("上限|不高于|(?<!不)低于|小于|不超过|<|≤|至多", part) and n:
                 add("volume", "<" if re.search("低于|小于|<(?!=)", part) else "<=", float(n[1]))
             else:
-                add("volume", ">" if re.search("高于|大于|>(?!=)", part) else ">=", float(n[1]) if n else 1.5)
-            if "温和" in part:
+                add("volume", ">" if re.search("高于|大于|超过|>(?!=)", part) else ">=", float(n[1]) if n else 1.5)
+            if "温和" in part and "不设上限" not in part:
                 pending.append("温和放量是否还要限制上限？可手工加量比上限或确认不设上限。")
             if "启动" in part and "放量" not in part:
                 pending.append("启动暂用放量衡量，也可改为相对抗跌。请选择。")

@@ -14,8 +14,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field
 
 from agent.llm import get_llm_config
-from lens.engine import scan
-from lens.ledger import Ledger, compare, fresh, step
+from lens.engine import rank, scan
+from lens.ledger import Ledger, compare, fresh, reconcile, research, step
 from lens.market import market
 from lens.rules import FIELDS, Intent, Strategy, Strict, TradePlan, interpret
 
@@ -94,7 +94,13 @@ def latest(m):
 @router.get("/data")
 def info(source: Source):
     m = panel(source)
-    return dict(snapshot=m.sid, dates=m.dates[: latest(m) + 1], codes=m.codes)
+    return dict(
+        snapshot=m.sid,
+        dates=m.dates[: latest(m) + 1],
+        codes=m.codes,
+        available=int(m.valid[latest(m)].sum()),
+        fields=list(m.data),
+    )
 
 
 @router.post("/interpret")
@@ -126,6 +132,18 @@ def checked(job):
     if job.asof not in m.dates[: latest(m) + 1]:
         raise HTTPException(422, "无效观察日")
     return m, m.point(job.asof)
+
+
+@router.post("/preview")
+def preview(job: Job):
+    m, t = checked(job)
+    try:
+        ix, _, _, _, counts, _ = rank(m, t, job.strategy, job.plan)
+        if not counts[0]:
+            raise ValueError("没有完整样本，请核对观察日和数据")
+        return dict(codes=[m.codes[i] for i in ix], coverage=counts[0])
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
 
 
 @router.post("/screen")
@@ -160,6 +178,29 @@ def job_for(vid):
     return Job.model_validate({k: record[k] for k in Job.model_fields})
 
 
+@router.post("/signals")
+def signals(req: Version):
+    job = job_for(req.version)
+    m, t = checked(job)
+    try:
+        result = research(m, t, job.strategy, job.plan, job.history)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    return result
+
+
+@router.post("/stress")
+def stress(req: Version):
+    job = job_for(req.version)
+    m, t = checked(job)
+    p = job.plan
+    double = p.model_copy(update={k: 2 * getattr(p, k) for k in ("fee", "floor", "slip", "tax")})
+    try:
+        return compare(m, t, job.strategy, double, job.history)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+
+
 @router.post("/backtest")
 def backtest(req: Version):
     job = job_for(req.version)
@@ -183,6 +224,8 @@ class Start(Version):
     mode: Literal["auto", "manual", "review"]
     confirmed: Literal[True]
     nonce: uuid.UUID
+    shadow: bool = False
+    daily: bool = False
 
 
 @router.post("/start")
@@ -202,6 +245,17 @@ def start(req: Start):
         if req.mode != "manual":
             top = one(db, "run", "screen-" + req.version)["result"]["matches"][: job.strategy.count]
             Ledger(data).propose(m, t, [r["code"] for r in top], job.plan, req.mode)
+        if req.shadow:
+            mirror = fresh(m, t, job.plan)
+            book = Ledger(mirror)
+            try:
+                book.propose(m, t, book.targets(m, t, job.strategy, job.plan, True), job.plan, "auto")
+            except ValueError as e:
+                raise HTTPException(422, str(e)) from e
+            data["shadow"] = mirror
+        data["daily"] = req.daily
+        for order in data["pending"]:
+            order["version"] = req.version
         put(db, "account", data)
     return data
 
@@ -209,7 +263,7 @@ def start(req: Start):
 class Action(Strict):
     id: str
     rev: int
-    action: Literal["approve", "reject", "step", "pause", "resume", "stop", "order"]
+    action: Literal["approve", "reject", "step", "pause", "resume", "stop", "order", "mark"]
     codes: list[str] = Field(default_factory=list, max_length=50)
     side: Literal["buy", "sell"] = "buy"
     shares: int = Field(default=100, ge=100, le=10000000, multiple_of=100)
@@ -223,18 +277,42 @@ def mutate(d, r, m, p, s):
         d["state"] = "paused" if action == "pause" else "stopped"
         d["events"].extend([{**o, "date": d["date"], "status": "撤销", "filled": 0} for o in d["pending"]])
         d["pending"] = []
+        if d.get("shadow"):
+            d["shadow"]["pending"] = []
         return
     if action == "resume" and d["state"] == "paused":
+        if d.get("audit_error"):
+            raise ValueError("账目未核平，请先核对成交明细并修复账本")
         if m.source == "local":
             if not in_window(m.at(latest(m))):
                 raise ValueError("请在最新行情收盘后恢复")
             d["date"] = m.at(latest(m))
+        if mirror := d.get("shadow"):
+            mirror["date"] = d["date"]
+            if mirror["state"] == "active":
+                t = m.point(d["date"])
+                book = Ledger(mirror)
+                book.propose(m, t, book.targets(m, t, s, p, True), p, "auto")
         d["state"] = "active"
         d["last_signal"] = d["date"]
         if d["mode"] != "manual":
             book = Ledger(d)
             t = m.point(d["date"])
             book.propose(m, t, book.targets(m, t, s, p), p, d["mode"])
+        return
+    if d["state"] == "paused" and action == "mark" and not d.get("audit_error"):
+        t = m.point(d["date"]) + 1
+        if t >= len(m.dates) or (
+            m.source == "local" and m.at(t) > datetime.now(ZoneInfo("Asia/Shanghai")).date().isoformat()
+        ):
+            raise ValueError("等待下一交易日")
+        for account in (d, d.get("shadow")):
+            if account and account["date"] == m.at(t - 1):
+                account["date"] = m.at(t)
+                value = Ledger(account).value(m, t)
+                account["curve"].append([m.at(t), round(value, 2)])
+                account["peak"] = max(account["peak"], value)
+                account["drawdown"] = min(account["drawdown"], value / account["peak"] - 1)
         return
     if d["state"] != "active":
         raise ValueError("请先恢复账户")
@@ -246,7 +324,17 @@ def mutate(d, r, m, p, s):
                 raise ValueError("等待交易日收盘")
         if t + 1 >= len(m.dates):
             raise ValueError("等待下一个完整交易日行情")
+        mirror = d.get("shadow")
+        if not reconcile(d, p.cash) or (mirror and not reconcile(mirror, p.cash)):
+            d.update(state="paused", audit_error=True)
+            return
         step(d, m, t + 1, s, p, d["mode"])
+        if mirror and mirror["state"] == "active":
+            step(mirror, m, t + 1, s, p, "auto", True)
+        if d.get("daily"):
+            d["watch"] = Ledger(d).targets(m, t + 1, s, p)
+        if not reconcile(d, p.cash) or (mirror and not reconcile(mirror, p.cash)):
+            d.update(state="paused", audit_error=True)
         return
     if m.source == "local" and (latest(m) != t or not in_window(d["date"])):
         raise ValueError("该批次已过审批时间，请先同步交易日")
@@ -276,7 +364,28 @@ def act(r: Action):
         v = one(db, "version", d["version"])
         try:
             m = panel(d["source"]) if r.action not in ("pause", "stop") else None
-            mutate(d, r, m, TradePlan.model_validate(v["plan"]), Strategy.model_validate(v["strategy"]))
+            plan = TradePlan.model_validate(v["plan"])
+            new = None
+            if (
+                d.get("next_version")
+                and r.action == "step"
+                and d["state"] == "active"
+                and m.point(d["date"]) + 1 - m.point(d["last_signal"]) >= plan.interval
+            ):
+                new = one(db, "version", d["next_version"])
+            for o in d["pending"]:
+                o.setdefault("version", d["version"])
+            mutate(d, r, m, plan, Strategy.model_validate((new or v)["strategy"]))
+            if d["state"] != "active":
+                d.pop("next_version", None)
+            if new and d["last_signal"] == d["date"] and d["state"] == "active":
+                d.setdefault("switches", []).append(
+                    dict(day=d["date"], before=d["version"], after=new["id"], nav=d["curve"][-1][1])
+                )
+                d["version"] = d.pop("next_version")
+                d["name"] = new["name"]
+            for o in d["pending"]:
+                o.setdefault("version", d["version"])
         except (KeyError, ValueError) as e:
             raise HTTPException(422, str(e)) from e
         d["rev"] += 1
@@ -353,3 +462,81 @@ def diagnosis(req: Version):
         return Diagnosis.model_validate(result)
     except Exception as exc:
         raise HTTPException(422, "无法获取有效的结构化复盘，请检查模型配置") from exc
+
+
+@router.get("/candles")
+def candles(source: Source, code: str, day: str):
+    m = panel(source)
+    if code not in m.index or day not in m.dates[: latest(m) + 1]:
+        raise HTTPException(422, "请核对股票代码和交易日")
+    end = m.point(day)
+    i = m.index[code]
+    if end < 22 or not m.valid[end - 22 : end + 1, i].all():
+        raise HTTPException(422, "该窗口没有连续 23 日有效数据")
+    return [
+        dict(date=m.at(t), **{k: float(m.data[k][t, i]) for k in ("open", "high", "low", "close", "volume")})
+        for t in range(end - 20, end + 1)
+    ]
+
+
+class Switch(Version):
+    id: str
+    rev: int
+    confirmed: bool = False
+    snapshot: str = ""
+
+
+@router.post("/switch")
+def switch(req: Switch):
+    """Schedule the new version for the next batch. The current orders keep their original version."""
+    with store() as db:
+        d = one(db, "account", req.id)
+        old = one(db, "version", d["version"])
+        new = one(db, "version", req.version)
+        if d["state"] != "active" or d["rev"] != req.rev or d["mode"] == "manual" or d.get("next_version"):
+            raise HTTPException(409, "当前账户不可切换或已发生变化，请刷新")
+        if old["source"] != new["source"] or old["plan"] != new["plan"] or old["id"] == req.version:
+            raise HTTPException(422, "请选择同一行情、相同交易计划的其他版本")
+        m = panel(d["source"])
+        try:
+            t = m.point(d["date"])
+            if new["asof"] > d["date"] or (d["source"] == "local" and t != latest(m)):
+                raise ValueError("请同步到策略观察日之后再切换")
+            plan = TradePlan.model_validate(new["plan"])
+            targets = Ledger(d).targets(m, t, Strategy.model_validate(new["strategy"]), plan)
+            left = plan.interval - (t - m.point(d["last_signal"]))
+        except (KeyError, ValueError) as e:
+            raise HTTPException(422, str(e)) from e
+        if req.confirmed:
+            if req.snapshot != m.sid:
+                raise HTTPException(409, "行情已变更，请重新预览")
+            d["next_version"] = req.version
+            d["rev"] += 1
+            put(db, "account", d)
+        return dict(
+            snapshot=m.sid,
+            remaining=left,
+            added=sorted(set(targets) - set(d["positions"])),
+            removed=sorted(set(d["positions"]) - set(targets)),
+            account=d,
+        )
+
+
+@router.post("/forward")
+def forward(req: Version):
+    """Only evaluate dates after a version's observation date. Never reveal unreleased demo sessions."""
+    job = job_for(req.version)
+    m, t = checked(job)
+    end = latest(m)
+    if end - t <= job.plan.interval:
+        raise HTTPException(422, "请先把观察日选在更早的交易日，至少留出一个完整持有期和一个开盘日")
+    try:
+        result = compare(m, end, job.strategy, job.plan, end - t)
+    except ValueError as e:
+        raise HTTPException(422, str(e)) from e
+    with store() as db:
+        prior = db.execute("SELECT body FROM records WHERE id=?", ("forward-" + req.version,)).fetchone()
+        if prior:
+            return json.loads(prior[0])["report"]
+        put(db, "forward", dict(id="forward-" + req.version, report=result))
+    return result

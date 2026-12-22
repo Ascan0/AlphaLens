@@ -117,6 +117,9 @@ class Ledger(PaperPortfolio):
                 filled=size,
                 status="成交" if size == o["shares"] else "部分成交",
                 cash_delta=round(self.get_cash() - before, 2),
+                flow=self.get_cash() - before,
+                costs=abs(abs(self.get_cash() - before) - size * price),
+                slippage=abs(price - float(m.data["open"][t, idx])) * size,
             )
         self.data["pending"] = []
 
@@ -156,11 +159,16 @@ def step(data, m, t, s, p, mode, base=False):
     return None
 
 
-def replay(m, end, s, p, days, base=False):
+def first_signal(m, end, s, p, days):
     start = max(22, end - days, max((m.point(c.day.isoformat()) + 1 for c in s.cases), default=0))
     start = max(start, max((r.days for r in s.rules if r.metric in ("return", "ma", "range", "draw")), default=0))
     if s.rank == "model":
         start = max(start, 120, 25 + 5 * p.interval)
+    return start
+
+
+def replay(m, end, s, p, days, base=False):
+    start = first_signal(m, end, s, p, days)
     if end - start <= p.interval:
         raise ValueError("案例或交易历史太短，请使用更早案例或增加历史")
     data = fresh(m, start, p)
@@ -190,6 +198,9 @@ def replay(m, end, s, p, days, base=False):
     done = sum(k["evaluated"] for k in periods)
     rates = [k["hits"] / k["evaluated"] for k in periods if k["evaluated"]]
     return dict(
+        costs=sum(o.get("costs", 0) for o in data["events"]),
+        slippage=sum(o.get("slippage", 0) for o in data["events"]),
+        exposure=1 - data["cash"] / data["curve"][-1][1],
         periods=periods,
         curve=data["curve"],
         events=data["events"],
@@ -213,7 +224,9 @@ def compare(m, end, s, p, days):
     summary = "规则基线。添加历史案例或选择模型排序即可对照。"
     if b is not a:
         summary = "可配对批次不足，暂无稳定改善证据。"
-        if b["net"] < a["net"]:
+        if all(set(x["codes"]) == set(y["codes"]) for x, y in zip(a["periods"], b["periods"], strict=False)):
+            summary = "两组到期批次的入选集合相同，无法检验重排价值。"
+        elif b["net"] < a["net"]:
             summary = "增强组净收益更低，保留原策略并检查亏损幅度及交易成本。"
         elif b["drawdown"] < a["drawdown"]:
             summary = "增强组回撤更大，请核对风险约束。"
@@ -231,3 +244,69 @@ def compare(m, end, s, p, days):
     return dict(
         interval=interval, a=a, b=b, delta=float(np.mean(diffs)) if diffs else None, pairs=len(diffs), summary=summary
     )
+
+
+def research(m, end, s, p, days):
+    """Study fixed-horizon signals without constructing a portfolio or filling orders."""
+    start = first_signal(m, end, s, p, days)
+    periods = []
+    seen = set()
+    repeat = immature = blocked = unpriced = 0
+    returns = []
+    for t in range(start, end + 1, p.interval):
+        ix = rank(m, t, s, p)[0][: s.count]
+        codes = [m.codes[i] for i in ix]
+        repeat += len(seen.intersection(codes))
+        seen.update(codes)
+        batch = dict(day=m.at(t), codes=codes, picked=len(codes), hits=0, evaluated=0, returns=[], maturity=None)
+        periods.append(batch)
+        if t + 1 + p.interval > end:
+            immature += len(codes)
+            continue
+        net, base = outcome(m, t, p.interval, p)
+        sample = net[ix]
+        eligible = sample[np.isfinite(sample)]
+        buyable = tradable(m, t + 1, True)[ix]
+        blocked += int((~buyable).sum())
+        unpriced += int((buyable & ~np.isfinite(sample)).sum())
+        returns.extend(eligible.tolist())
+        batch.update(
+            maturity=m.at(t + 1 + p.interval),
+            evaluated=len(eligible),
+            hits=int((eligible > base).sum()),
+            returns=[float(v) if np.isfinite(v) else None for v in sample],
+        )
+    mature = [r for r in periods if r["maturity"]]
+    n = sum(r["picked"] for r in mature)
+    hits = sum(r["hits"] for r in mature)
+    rates = [r["hits"] / r["evaluated"] for r in mature if r["evaluated"]]
+    return dict(
+        periods=periods,
+        picked=n,
+        evaluated=len(returns),
+        hits=hits,
+        repeat=repeat,
+        immature=immature,
+        blocked=blocked,
+        unpriced=unpriced,
+        hit=float(np.mean(rates)) if rates else None,
+        coverage=len(returns) / n if n else None,
+        realized=hits / n if n else None,
+        profitable=sum(v > 0 for v in returns) / len(returns) if returns else None,
+        mean=float(np.mean(returns)) if returns else None,
+    )
+
+
+def reconcile(d, initial):
+    balance = initial
+    shares = {}
+    for event in d["events"]:
+        size = event.get("filled", 0)
+        if not size:
+            continue
+        code = event["code"]
+        balance += event.get("flow", event["cash_delta"])
+        shares[code] = shares.get(code, 0) + (size if event["side"] == "buy" else -size)
+    tolerance = 0.01 + 0.005 * sum(1 for e in d["events"] if e.get("filled") and "flow" not in e)
+    live = {k: p["shares"] for k, p in d["positions"].items()}
+    return abs(d["cash"] - balance) <= tolerance and d["cash"] >= 0 and live == {k: v for k, v in shares.items() if v}

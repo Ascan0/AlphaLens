@@ -4,6 +4,7 @@ import {
   Curve,
   Order,
   Report,
+  Signals,
   money,
   pct,
   Version,
@@ -54,7 +55,7 @@ export function Plot({ a, b }: { a: Curve; b?: Curve }) {
         <polyline
           points={points(a)}
           fill="none"
-          stroke="#087d72"
+          stroke="#375ede"
           strokeWidth="2.4"
         />
       </svg>
@@ -186,6 +187,13 @@ export function Results({ data }: { data: Report }) {
           </p>
         ))}
       </details>
+      {b.costs !== undefined && (
+        <p>
+          成交 {b.events.filter((e) => e.filled).length} 笔 · 税费{' '}
+          {money(b.costs)} 元 · 滑点 {money(b.slippage!)} 元 · 期末仓位{' '}
+          {pct(b.exposure!)}
+        </p>
+      )}
       <Trades orders={b.events} />
       <button
         onClick={() =>
@@ -236,7 +244,7 @@ export function Paper({
           净值<b>{money(nav)}</b>
         </div>
         <div>
-          可用现金<b>{money(d.cash)}</b>
+          账面现金<b>{money(d.cash)}</b>
         </div>
         <div>
           净收益<b>{pct(nav / v.plan.cash - 1)}</b>
@@ -245,10 +253,34 @@ export function Paper({
           最大回撤<b>{pct(d.drawdown)}</b>
         </div>
       </div>
-      {d.curve.length > 1 && <Plot a={d.curve} />}
+      {d.audit_error && (
+        <div className="warning">
+          账本与交易流水不符，已冻结自动任务。请核对成交明细。
+        </div>
+      )}
+      {d.shadow && (
+        <p className="note">
+          蓝线为当前账户，橙线为不经人工干预的规则对照。对照净收益{' '}
+          {pct(d.shadow.curve[d.shadow.curve.length - 1][1] / v.plan.cash - 1)}{' '}
+          · 最大回撤 {pct(d.shadow.drawdown)} ·{' '}
+          {d.shadow.state === 'active' ? '跟随主账户推进' : '对照已触发暂停'}
+        </p>
+      )}
+      {d.curve.length > 1 && <Plot a={d.curve} b={d.shadow?.curve} />}
+      {d.daily && (
+        <p>
+          每日观察 · {d.watch?.join('、') ?? '下次同步显示'}
+          　仅更新名单，调仓周期不变。
+        </p>
+      )}
       <fieldset disabled={disabled}>
         {d.state !== 'stopped' && (
           <div className="row">
+            {!active && !d.audit_error && (
+              <button onClick={() => action({ action: 'mark' })}>
+                仅更新持仓估值
+              </button>
+            )}
             {active && (
               <button
                 className="primary"
@@ -351,5 +383,54 @@ export function Paper({
       </p>
       <Trades orders={d.events} />
     </div>
+  )
+}
+export function SignalResults({ v }: { v: Signals }) {
+  return (
+    <section>
+      <div className="metrics">
+        {(
+          [
+            ['日均命中率', v.hit],
+            ['可评覆盖率', v.coverage],
+            ['兑现比例', v.realized],
+            ['绝对盈利比例', v.profitable],
+          ] as const
+        ).map(([k, n]) => (
+          <div key={k}>
+            {k}
+            <b>{pct(n)}</b>
+          </div>
+        ))}
+      </div>
+      <p>
+        已到期 {v.picked} 次，可评 {v.evaluated}{' '}
+        次，跑赢同期可交易样本净收益中位数 {v.hits} 次。单次平均净收益{' '}
+        {pct(v.mean)}。
+      </p>
+      <p className="muted">
+        无法入场 {v.blocked} 次，资金不足或到期无法退出 {v.unpriced} 次，未到期{' '}
+        {v.immature} 次。含重复入选 {v.repeat}{' '}
+        次。命中率按有效信号日等权计算，兑现比例以全部到期入选为分母。未模拟账户持仓。
+      </p>
+      <details>
+        <summary>各期表现</summary>
+        {v.periods.map((x) => (
+          <p key={x.day}>
+            {x.day} → {x.maturity || '未到期'}　
+            {x.codes
+              .map(
+                (code, i) => code + ' ' + (x.maturity ? pct(x.returns[i]) : ''),
+              )
+              .join('、') || '无候选'}
+          </p>
+        ))}
+      </details>
+      <button
+        onClick={() => download(JSON.stringify(v, null, 2), 'signals.json')}
+      >
+        导出信号研究
+      </button>
+    </section>
   )
 }
