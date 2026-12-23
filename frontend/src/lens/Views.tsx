@@ -1,7 +1,9 @@
 import { labels } from './Sources'
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import {
   Account,
+  call,
+  Dataset,
   Curve,
   Order,
   Report,
@@ -115,7 +117,13 @@ function Trades({ orders }: { orders: Order[] }) {
   )
 }
 
-export function Results({ data }: { data: Report }) {
+export function Results({
+  data,
+  unit = '元',
+}: {
+  data: Report
+  unit?: string
+}) {
   const { a, b } = data
   return (
     <>
@@ -191,7 +199,7 @@ export function Results({ data }: { data: Report }) {
       {b.costs !== undefined && (
         <p>
           成交 {b.events.filter((e) => e.filled).length} 笔 · 税费{' '}
-          {money(b.costs)} 元 · 滑点 {money(b.slippage!)} 元 · 期末仓位{' '}
+          {money(b.costs)} {unit} · 滑点 {money(b.slippage!)} {unit} · 期末仓位{' '}
           {pct(b.exposure!)}
         </p>
       )}
@@ -213,17 +221,36 @@ export const modes: Record<string, string> = {
 }
 export function Paper({
   account: d,
+  lots,
   version: v,
   action,
   disabled,
 }: {
   account: Account
+  lots?: Record<string, number>
   version: Version
   action: (v: object) => void
   disabled: boolean
 }) {
   const [code, setCode] = useState(''),
     [shares, setShares] = useState(100)
+  const [otherLots, setOtherLots] = useState<Dataset['lots']>()
+  useEffect(() => {
+    if (d.source !== 'hk' || d.mode !== 'manual' || lots) return
+    let active = true
+    void call<Dataset>('data?source=hk')
+      .then((data) => {
+        if (active) setOtherLots(data.lots)
+      })
+      .catch(() => {
+        if (active) setOtherLots({})
+      })
+    return () => {
+      active = false
+    }
+  }, [d.source, d.mode, lots])
+  const boardLots = lots ?? otherLots
+  const lot = d.source === 'hk' ? boardLots?.[code] : 100
   const active = d.state === 'active'
   const nav = d.curve[d.curve.length - 1][1]
   const closed = d.events.filter((e) => e.filled).length
@@ -237,7 +264,8 @@ export function Paper({
         </span>
       </div>
       <p className="muted">
-        {labels[d.source]}　{d.date}　版本 {v.id}
+        {labels[d.source]}
+        {d.source === 'hk' && ' · 港元 · 简化费率'}　{d.date}　版本 {v.id}
         　每 {v.plan.interval} 日调仓
       </p>
       <div className="metrics">
@@ -312,15 +340,22 @@ export function Paper({
               style={{ width: 115 }}
               placeholder="股票代码"
               value={code}
-              onChange={(e) => setCode(e.target.value)}
+              onChange={(e) => {
+                setCode(e.target.value)
+                if (boardLots?.[e.target.value])
+                  setShares(boardLots[e.target.value])
+              }}
             />
             <input
               style={{ width: 100 }}
               type="number"
-              step="100"
+              aria-label="委托股数"
+              step={lot ?? 1}
+              min={lot ?? 1}
               value={shares}
               onChange={(e) => setShares(+e.target.value)}
             />
+            {lot && <span className="muted">每手 {lot} 股</span>}
             {['buy', 'sell'].map((side) => (
               <button
                 key={side}

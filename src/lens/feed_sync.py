@@ -15,10 +15,17 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
+from . import broad
 from .providers import FeedError, bao, from_bao, from_tx, members, standardize, token, ts_request, tx_history
 
 ROOT = Path(__file__).resolve().parents[2]
-LABELS = {"hs300": "沪深 300", "ashare": "沪深 A 股", "tushare": "Tushare 沪深 A 股"}
+LABELS = {
+    "cn": "全部 A 股 · 沪深京",
+    "hk": "港股 · 港元",
+    "hs300": "沪深 300",
+    "ashare": "沪深 A 股",
+    "tushare": "Tushare 沪深 A 股",
+}
 
 
 def folder():
@@ -200,8 +207,10 @@ def whole_market(cache, dates, pool, progress, notes):
     return pd.concat(frames, ignore_index=True), {}
 
 
-def publish(pool, frame, names, notes):
-    frame = standardize(frame)
+def publish(pool, frame, names, notes, lots=None):
+    frame = standardize(frame, pool)
+    if pool == "hk" and (not lots or any(lots.get(c, 0) <= 0 for c in frame.code.unique())):
+        raise FeedError("缺少港股每手股数，保留旧库")
     path = database(pool)
     old = summary(pool)
     if path.exists() and not old:
@@ -233,6 +242,9 @@ def publish(pool, frame, names, notes):
             db.execute("INSERT INTO feed_info VALUES(?)", (json.dumps(notes, ensure_ascii=False),))
             db.execute("CREATE TABLE symbols(code text primary key,name text)")
             db.executemany("INSERT INTO symbols VALUES(?,?)", names.items())
+            if lots is not None:
+                db.execute("CREATE TABLE board_lots(code text primary key, lot integer not null check(lot>0))")
+                db.executemany("INSERT INTO board_lots VALUES(?,?)", lots.items())
         stage.replace(path)
     return notes
 
@@ -243,15 +255,19 @@ def sync(pool, days, progress=print):
     now = datetime.now(ZoneInfo("Asia/Shanghai"))
     notes = {"warnings": []}
     progress("读取交易日历")
-    dates = schedule(cache, now, notes)
-    if pool == "hs300":
+
+    lots = None
+    dates = broad.hk_schedule(now, notes) if pool == "hk" else schedule(cache, now, notes)
+    if pool in ("cn", "hk"):
+        frame, names, lots = broad.build(cache, pool, dates[-days:], progress, notes)
+    elif pool == "hs300":
         frame, names = constituents(cache, dates, now, progress, notes)
     else:
         frame, names = whole_market(cache, dates[-days:], pool, progress, notes)
     if frame.date.nunique() < (len(dates) if pool == "hs300" else min(len(dates), days)):
         raise FeedError("交易日期不连续，保留旧版快照")
     progress("校验数据并写入本地")
-    return publish(pool, frame, names, notes)
+    return publish(pool, frame, names, notes, lots)
 
 
 def main():

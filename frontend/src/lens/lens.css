@@ -1093,3 +1093,64 @@
     max-height: none;
   }
 }
+
+.lens .marketPicker {
+  margin: -10px 0 16px;
+}
+.lens .marketPicker > .row {
+  gap: 6px;
+}
+.lens .marketPicker button[aria-pressed] {
+  border-radius: 18px;
+  font-weight: 500;
+  padding: 7px 13px;
+  gap: 6px;
+  color: #465d7c;
+  background: #ffffffb8;
+  border-color: #d8e3f2;
+}
+.lens .marketPicker button[aria-pressed='true'] {
+  color: #1647ad;
+  border-color: #afc9f9;
+  background: #e3eeff;
+}
+.lens .marketPicker button svg {
+  width: 14px;
+  height: 14px;
+}
+.lens .downloadPrompt {
+  margin: auto;
+  padding: 26px;
+  width: min(440px, 92vw);
+  color: #17294a;
+  background: white;
+  border: 0;
+  border-radius: 20px;
+  box-shadow: 0 20px 72px #152c5d30;
+}
+.lens .downloadPrompt::backdrop {
+  background: #14244955;
+  backdrop-filter: blur(3px);
+}
+.lens .downloadPrompt p {
+  margin: 12px 0;
+  line-height: 1.65;
+}
+.lens .downloadPrompt .row {
+  justify-content: flex-end;
+  margin-top: 20px;
+}
+.lens .storagePath {
+  font-size: 12px;
+  padding: 10px 12px;
+  background: #f2f6fc;
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 480px) {
+  .lens .marketPicker button[aria-pressed] {
+    font-size: 12px;
+    gap: 4px;
+    padding: 7px 9px;
+  }
+}

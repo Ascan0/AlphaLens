@@ -51,12 +51,23 @@ def feature(m, t, key, n=20):
 
 
 def tradable(m, t, buy):
+    if m.source == "hk":
+        return m.valid[t].copy()
     p = m.data["open"][t]
     name = "limit_up" if buy else "limit_down"
     if name in m.data:
         limit = m.data[name][t]
     else:
-        rates = np.array([0.2 if c.startswith(("301", "302")) else _limit_pct(c) for c in m.codes])
+        rates = np.array(
+            [
+                0.3
+                if m.source == "cn" and c.startswith("92")
+                else 0.2
+                if c.startswith(("30", "689"))
+                else _limit_pct(c)
+                for c in m.codes
+            ]
+        )
         limit = np.round(m.marks[t - 1] * (1 + rates if buy else 1 - rates), 2)
     return m.valid[t] & ((p < limit) if buy else (p > limit))
 
@@ -125,7 +136,7 @@ def outcome(m, start, h, plan):
     op = m.data["open"]
     buy = op[a] * (1 + plan.slip / 10000)
     sell = op[b] * (1 - plan.slip / 10000)
-    lots = np.floor(np.minimum((amount - plan.floor) / buy, amount / (buy * (1 + plan.fee / 10000))) / 100) * 100
+    lots = np.floor(np.minimum((amount - plan.floor) / buy, amount / (buy * (1 + plan.fee / 10000))) / m.lots) * m.lots
     good = tradable(m, a, True) & tradable(m, b, False) & (lots > 0)
     paid = buy * lots + np.maximum(plan.floor, buy * lots * plan.fee / 10000)
     got = sell * lots * (1 - plan.tax / 10000) - np.maximum(plan.floor, sell * lots * plan.fee / 10000)

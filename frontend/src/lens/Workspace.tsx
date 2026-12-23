@@ -371,9 +371,13 @@ export function Workspace({ open }: { open: (s: string) => void }) {
           preferred === 'local' ||
           data.feeds?.[preferred]
             ? preferred
-            : data.feeds?.hs300
-              ? 'hs300'
-              : 'demo'
+            : data.feeds?.cn
+              ? 'cn'
+              : data.feeds?.hk
+                ? 'hk'
+                : data.feeds?.hs300
+                  ? 'hs300'
+                  : 'demo'
         await loadData(sourceId)
       }
     })
@@ -601,10 +605,15 @@ export function Workspace({ open }: { open: (s: string) => void }) {
       accounts: [a, ...lib.accounts.filter((x) => x.id !== a.id)],
     })
   }
+  const unit = source === 'hk' ? '港元' : '元'
+  const fields =
+    source === 'hk'
+      ? { ...lib.fields, cap: '市值（亿港元）', close: '收盘价（港元）' }
+      : lib.fields
   const label = (r: Rule) =>
     (['range', 'ma', 'return', 'draw'].includes(r.metric)
       ? r.days + ' 日 '
-      : '') + (lib.fields[r.metric] || r.metric)
+      : '') + (fields[r.metric] || r.metric)
   const rows = scan
     ? (exclude ? scan.excluded : scan.matches).filter(
         (q) =>
@@ -747,6 +756,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
   const switchMarket = (src: string) =>
     void lock('切换行情', async () => {
       await loadData(src)
+      await reload()
       persist('source', src)
       if (src !== source) {
         setS({ ...s, cases: [] })
@@ -754,7 +764,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
         fork(undefined)
       }
       resetResult()
-      show(6)
+      show(home ? -1 : 6)
     })
   const configuration = (
     <div className="settings">
@@ -943,6 +953,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
             <section className="welcome">
               <h1>想找什么样的股票？</h1>
               <p>用一句话描述你的想法，或从下面的例子开始。</p>
+              <Sources compact source={source} ds={ds} load={switchMarket} />
               {composer}
               <div className="spread galleryHeading">
                 <h2>试试这些思路</h2>
@@ -1036,7 +1047,8 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                 <div className="libraryRow" key={i}>
                   <strong>{q.code}</strong>
                   <span>
-                    {labels[q.source]} · {q.date} · {q.price} 元
+                    {labels[q.source]} · {q.date} · {q.price}{' '}
+                    {q.source === 'hk' ? '港元' : '元'}
                   </span>
                   <div className="row">
                     <button
@@ -1071,7 +1083,8 @@ export function Workspace({ open }: { open: (s: string) => void }) {
               {configuration}
               <p className="note">
                 {ds.dates[0]} 至 {last(ds.dates)} · 共 {ds.dates.length}{' '}
-                个交易日 · 最新日线有效 {ds.available} / {ds.codes.length} 只
+                个交易日 · 最新日线有效 {ds.available} /{' '}
+                {ds.feed?.universe ?? ds.codes.length} 只
               </p>
               <Sources source={source} ds={ds} load={switchMarket} />
               <details>
@@ -1309,7 +1322,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                       <details className="sentence" key={i}>
                         <summary>
                           <span>{i + 1}</span>
-                          {explain(r, lib.fields)}
+                          {explain(r, fields)}
                           <span className="tweak">
                             修改 <ChevronRight />
                           </span>
@@ -1320,7 +1333,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                             value={r.metric}
                             onChange={(e) => row(i, { metric: e.target.value })}
                           >
-                            {Object.entries(lib.fields).map(([k, n]) => (
+                            {Object.entries(fields).map(([k, n]) => (
                               <option key={k} value={k}>
                                 {n}
                               </option>
@@ -1619,7 +1632,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                         </label>
                         {(['cash', 'interval', 'stop'] as const).map((k) => (
                           <label key={k}>
-                            {planLabels[k]}
+                            {planLabels[k].replace('元', unit)}
                             <input
                               type="number"
                               value={p[k]}
@@ -1637,7 +1650,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                           {(['fee', 'tax', 'slip', 'floor'] as const).map(
                             (k) => (
                               <label key={k}>
-                                {planLabels[k]}
+                                {planLabels[k].replace('元', unit)}
                                 <input
                                   type="number"
                                   value={p[k]}
@@ -1873,7 +1886,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                         (x) =>
                           x.count > 0 && (
                             <p key={x.index}>
-                              去掉“{explain(s.rules[x.index], lib.fields)}
+                              去掉“{explain(s.rules[x.index], fields)}
                               ”可新增 {x.count} 只。{' '}
                               <button
                                 onClick={() =>
@@ -2007,8 +2020,10 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                     {ds.feed && (
                       <p className="note">
                         使用未复权日线，分红送转可能影响收益。
-                        {source === 'hs300'
-                          ? '当前成分股回看历史存在幸存者偏差。'
+                        {source === 'hk' &&
+                          '按当前每手股数和自设简化费率模拟，未还原历史手数及港股各项税费。'}
+                        {['cn', 'hk', 'hs300'].includes(source)
+                          ? '当前名单回看历史存在幸存者偏差。'
                           : ''}
                       </p>
                     )}
@@ -2068,7 +2083,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                           {(Object.keys(planLabels) as (keyof Plan)[]).map(
                             (k) => (
                               <label key={k}>
-                                {planLabels[k]}
+                                {planLabels[k].replace('元', unit)}
                                 <input
                                   type="number"
                                   value={replan.plan[k]}
@@ -2098,13 +2113,13 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                       </section>
                     )}
                     <p>
-                      {p.cash.toLocaleString()} 元 · 最多 {s.count} 只 · 每{' '}
+                      {p.cash.toLocaleString()} {unit} · 最多 {s.count} 只 · 每{' '}
                       {p.interval} 日等权调仓 · 最近至多 {history} 个交易日
                     </p>
                     <p className="muted">
                       次日开盘模拟成交，佣金、卖出税和滑点分别为万分之 {p.fee}、
-                      {p.tax} 和 {p.slip}，最低佣金 {p.floor}{' '}
-                      元。案例回测从最后一个案例的下一交易日开始。
+                      {p.tax} 和 {p.slip}，最低佣金 {p.floor} {unit}
+                      。案例回测从最后一个案例的下一交易日开始。
                     </p>
                     <button
                       disabled={!!busy || !!replan}
@@ -2131,7 +2146,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                         </button>
                       </div>
                     )}
-                    {report && <Results data={report} />}
+                    {report && <Results data={report} unit={unit} />}
                     {report && (
                       <details>
                         <summary>成本加倍会怎样？</summary>
@@ -2205,7 +2220,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                       <details open={!d}>
                         <summary>用当前版本新建模拟账户</summary>
                         <p>
-                          {saved.name}　{p.cash.toLocaleString()} 元　
+                          {saved.name}　{p.cash.toLocaleString()} {unit}　
                           {saved.asof}
                           　最多 {s.count} 只，每 {p.interval} 日调仓
                         </p>
@@ -2324,6 +2339,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                         <Paper
                           key={d.id}
                           account={d}
+                          lots={d.source === source ? ds.lots : undefined}
                           disabled={!!busy}
                           version={lib.versions.find(
                             (v) => v.id === d.version,

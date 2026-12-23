@@ -73,7 +73,44 @@ class Market:
         self.info = None
         self.dates = sorted(df.index.unique(level="date"))
         self.codes = sorted(df.index.unique(level="code"))
+        self.lots = np.full(len(self.codes), 100, dtype=int)
         self.data = {k: df[k].unstack().to_numpy(dtype=float) for k in BASE + OPTIONAL if k in df}
+        self.sid = hashlib.sha256(pd.util.hash_pandas_object(df, index=True).values.tobytes()).hexdigest()[:16]
+        self._prepare()
+
+    @classmethod
+    def from_broad_feed(cls, db, source, columns):
+        """Stream validated rows by session, without holding millions of SQLite tuples at once."""
+        self = cls.__new__(cls)
+        self.source = source
+        self.names = dict(db.execute("SELECT code,name FROM symbols"))
+        self.codes = sorted(self.names)
+        self.dates = [d for (d,) in db.execute("SELECT DISTINCT date FROM stock_analysis ORDER BY date")]
+        if not self.codes or not 2 <= len(self.dates) <= 480:
+            raise ValueError("行情规模异常")
+        self.lots = np.full(len(self.codes), 100, dtype=int)
+        fields = [k for k in BASE + OPTIONAL if k in columns]
+        shape = (len(self.dates), len(self.codes))
+        self.data = {k: np.full(shape, np.nan) for k in fields}
+        index = {c: i for i, c in enumerate(self.codes)}
+        query = "SELECT code," + ",".join(fields) + " FROM stock_analysis WHERE date=? ORDER BY code"
+        dtype = [("code", object)] + [(k, float) for k in fields]
+        for t, date in enumerate(self.dates):
+            rows = np.fromiter(db.execute(query, (date,)), dtype=dtype)
+            try:
+                positions = np.fromiter(map(index.__getitem__, rows["code"]), dtype=int, count=len(rows))
+            except KeyError as e:
+                raise ValueError("日线代码与股票名单不符") from e
+            for k in fields:
+                self.data[k][t, positions] = rows[k]
+        digest = hashlib.sha256(json.dumps([source, self.codes, self.dates, fields]).encode())
+        for values in self.data.values():
+            digest.update(values)
+        self.sid = digest.hexdigest()[:16]
+        self._prepare()
+        return self
+
+    def _prepare(self):
         a = self.data
         self.valid = (
             (a["low"] > 0)
@@ -84,7 +121,6 @@ class Market:
         self.prices = np.where(self.valid, a["close"], np.nan)
         self.marks = pd.DataFrame(self.prices).ffill().to_numpy()
         self.index = {c: i for i, c in enumerate(self.codes)}
-        self.sid = hashlib.sha256(pd.util.hash_pandas_object(df, index=True).values.tobytes()).hexdigest()[:16]
         if len(self.dates) < 2:
             raise ValueError("至少需要两个交易日")
 
@@ -110,14 +146,24 @@ def _read(path, version, source="local"):
         cols = {r[1] for r in db.execute("pragma table_info(stock_analysis)")}
         if not {"date", "code", *BASE}.issubset(cols):
             raise ValueError("缺少日线表 stock_analysis 或必要字段")
-        chosen = ",".join(k for k in ["date", "code", *BASE, *OPTIONAL] if k in cols)
-        df = pd.read_sql(
-            f"SELECT {chosen} FROM stock_analysis WHERE date IN (SELECT DISTINCT date FROM stock_analysis ORDER BY date DESC LIMIT 1500)",
-            db,
-        )
-        result = Market(df, source)
+        if source in ("cn", "hk"):
+            result = Market.from_broad_feed(db, source, cols)
+        else:
+            chosen = ",".join(k for k in ["date", "code", *BASE, *OPTIONAL] if k in cols)
+            df = pd.read_sql(
+                f"SELECT {chosen} FROM stock_analysis WHERE date IN (SELECT DISTINCT date FROM stock_analysis ORDER BY date DESC LIMIT 1500)",
+                db,
+            )
+            result = Market(df, source)
+            if source != "local":
+                result.names = dict(db.execute("SELECT code,name FROM symbols"))
         if source != "local":
-            result.names = dict(db.execute("SELECT code,name FROM symbols"))
+            if source == "hk":
+                lots = dict(db.execute("SELECT code,lot FROM board_lots"))
+                result.lots = np.array([lots.get(c, 0) for c in result.codes], dtype=int)
+                if (result.lots <= 0).any():
+                    raise ValueError("缺少港股每手股数")
+                result.sid = hashlib.sha256(result.sid.encode() + result.lots.tobytes()).hexdigest()[:16]
             result.info = json.loads(db.execute("SELECT body FROM feed_info").fetchone()[0])
         return result
 

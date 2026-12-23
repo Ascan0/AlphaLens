@@ -174,7 +174,8 @@ export function VersionSwitch({
     <>
       {d.switches?.map((x) => (
         <p className="note" key={x.day}>
-          {x.day} 从 {x.before} 切换到 {x.after}，分界净值 {x.nav} 元
+          {x.day} 从 {x.before} 切换到 {x.after}，分界净值 {x.nav}{' '}
+          {d.source === 'hk' ? '港元' : '元'}
         </p>
       ))}
       {d.next_version ? (
@@ -274,7 +275,9 @@ export function Forward({
         </button>
       )}
       {error && <p className="warning">{error}</p>}
-      {report && <Results data={report} />}
+      {report && (
+        <Results data={report} unit={version.source === 'hk' ? '港元' : '元'} />
+      )}
     </details>
   )
 }

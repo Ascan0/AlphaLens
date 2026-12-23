@@ -17,10 +17,15 @@ class FeedError(ValueError):
     """Only controlled messages are suitable for the browser."""
 
 
-def standardize(df):
+def standardize(df, pool=None):
     df = validate(df)
-    if not df.code.str.fullmatch(r"(?:60[0135]|68[89]|00[0123]|30[0-9])\d{3}").all():
-        raise FeedError("存在非沪深 A 股代码")
+    pattern = r"(?:60[0135]|68[89]|00[0123]|30[0-9])\d{3}"
+    if pool == "cn":
+        pattern += r"|92\d{4}"
+    elif pool == "hk":
+        pattern = r"\d{5}"
+    if not df.code.str.fullmatch(pattern).all():
+        raise FeedError("存在不属于当前市场的代码")
     ok = (
         (df.low > 0)
         & (df.high >= df[["open", "close"]].max(axis=1))

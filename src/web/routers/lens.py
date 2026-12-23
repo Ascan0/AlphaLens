@@ -18,7 +18,7 @@ from pydantic import Field
 
 from agent.llm import get_llm_config
 from lens.engine import rank, scan
-from lens.feed_sync import LABELS, ROOT, summary
+from lens.feed_sync import LABELS, ROOT, folder, summary
 from lens.ledger import Ledger, compare, fresh, reconcile, research, step
 from lens.market import market
 from lens.rules import FIELDS, Intent, Strategy, Strict, TradePlan, interpret
@@ -36,7 +36,7 @@ def guard(request: Request):
 
 
 router = APIRouter(prefix="/api/lens", dependencies=[Depends(guard)])
-Source = Literal["demo", "local", "hs300", "ashare", "tushare"]
+Source = Literal["demo", "local", "cn", "hk", "hs300", "ashare", "tushare"]
 
 
 @contextmanager
@@ -113,6 +113,7 @@ def info(source: Source):
         available=int(m.valid[latest(m)].sum()),
         fields=list(m.data),
         names=m.names,
+        lots=dict(zip(m.codes, m.lots.tolist(), strict=True)) if source == "hk" else {},
         feed=m.info,
     )
 
@@ -282,7 +283,7 @@ class Action(Strict):
     action: Literal["approve", "reject", "step", "pause", "resume", "stop", "order", "mark"]
     codes: list[str] = Field(default_factory=list, max_length=50)
     side: Literal["buy", "sell"] = "buy"
-    shares: int = Field(default=100, ge=100, le=10000000, multiple_of=100)
+    shares: int = Field(default=100, ge=1, le=10000000)
 
 
 def mutate(d, r, m, p, s):
@@ -364,6 +365,9 @@ def mutate(d, r, m, p, s):
         if len(r.codes) != 1 or r.codes[0] not in m.index:
             raise ValueError("请选择一只有效股票")
         code = r.codes[0]
+        lot = int(m.lots[m.index[code]])
+        if r.shares % lot:
+            raise ValueError(f"请按每手 {lot} 股的整数倍下单")
         if any(o["code"] == code for o in d["pending"]):
             raise ValueError("该标的已有委托")
         if r.side == "sell" and d["positions"].get(code, {}).get("shares", 0) < r.shares:
@@ -565,7 +569,8 @@ _feed_job = {"state": "idle", "message": "", "pool": ""}
 
 
 class SyncRequest(Strict):
-    pool: Literal["hs300", "ashare", "tushare"]
+    confirmed: Literal[True]
+    pool: Literal["cn", "hk", "hs300", "ashare", "tushare"]
 
 
 def _run_feed(pool):
@@ -596,7 +601,7 @@ def _run_feed(pool):
 @router.get("/feeds")
 def feeds():
     with _feed_lock:
-        return dict(**_feed_job, feeds=feed_list())
+        return dict(**_feed_job, feeds=feed_list(), directory=str(folder()))
 
 
 @router.post("/feeds")
@@ -606,4 +611,4 @@ def refresh(req: SyncRequest):
             raise HTTPException(409, "已有行情任务在运行")
         _feed_job.update(state="busy", pool=req.pool, message="正在连接数据源")
         threading.Thread(target=_run_feed, args=(req.pool,), daemon=True).start()
-        return dict(**_feed_job, feeds=feed_list())
+        return dict(**_feed_job, feeds=feed_list(), directory=str(folder()))

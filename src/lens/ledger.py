@@ -18,6 +18,8 @@ class Ledger(PaperPortfolio):
         return code
 
     def value(self, m, t):
+        if any(c not in m.index or not np.isfinite(m.marks[t, m.index[c]]) for c in self.data["positions"]):
+            raise ValueError("最新行情缺少持仓估值，无法推进模拟账户")
         return float(
             self.get_cash() + sum(p["shares"] * m.marks[t, m.index[k]] for k, p in self.data["positions"].items())
         )
@@ -33,7 +35,8 @@ class Ledger(PaperPortfolio):
         for code in sorted(set(positions) | set(targets)):
             current = int(positions.get(code, {}).get("shares", 0))
             price = float(m.marks[t, m.index[code]])
-            desired = int(budget / price / 100) * 100 if code in targets else 0
+            lot = int(m.lots[m.index[code]])
+            desired = int(budget / price / lot) * lot if code in targets else 0
             diff = desired - current
             if not diff:
                 continue
@@ -56,6 +59,8 @@ class Ledger(PaperPortfolio):
             if o["signal"] >= m.at(t):
                 raise ValueError("禁止同日成交")
             code = o["code"]
+            if code not in m.index:
+                raise ValueError("当前行情缺少委托标的，请复核账户")
             idx = m.index[code]
             buy = o["side"] == "buy"
             result = dict(o, date=m.at(t), filled=0)
@@ -68,13 +73,17 @@ class Ledger(PaperPortfolio):
                 continue
             price = float(m.data["open"][t, idx]) * (1 + (p.slip if buy else -p.slip) / 10000)
             size = o["shares"]
+            lot = int(m.lots[idx])
+            if size % lot:
+                result["status"] = "每手股数变化，请重新核对委托"
+                continue
             before = self.get_cash()
             if buy:
                 if code not in pos and len(pos) >= p.slots:
                     result["status"] = "持仓已满"
                     continue
                 affordable = min(before - p.floor, before / (1 + p.fee / 10000))
-                size = min(size, int(affordable / price / 100) * 100)
+                size = min(size, int(affordable / price / lot) * lot)
                 if size <= 0:
                     result["status"] = "现金不足"
                     continue

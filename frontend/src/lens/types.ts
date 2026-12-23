@@ -124,6 +124,7 @@ export type Report = {
   pairs: number
 }
 export type Feed = {
+  universe?: number
   start: string
   end: string
   rows: number
@@ -164,6 +165,7 @@ export type Signals = {
   }[]
 }
 export type Dataset = {
+  lots?: Record<string, number>
   names?: Record<string, string>
   feed?: Feed
   available?: number
