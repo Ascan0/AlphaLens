@@ -1,0 +1,504 @@
+.lens .drawerShade,
+.lens .drawerToggle,
+.lens .rail .drawerClose {
+  display: none;
+}
+@media (min-width: 891px) {
+  .lens {
+    --rail: 254px;
+  }
+  .lens .rail {
+    padding: 18px 12px 12px;
+  }
+}
+.lens .rail {
+  background: #f5f7fb;
+}
+.lens .rail .brand {
+  margin: 0 0 16px;
+  padding-left: 10px;
+}
+.lens .rail .shortcuts button,
+.lens .rail .utilities button,
+.lens .rail .resume {
+  min-height: 35px;
+  font-size: 14px;
+  margin: 0;
+  padding: 7px 12px;
+}
+.lens .utilities {
+  border-top: 1px solid #e2e6ed;
+  padding-top: 10px;
+}
+.lens .directory {
+  flex: 1;
+  margin: 14px 0;
+  padding-top: 14px;
+  border-top: 1px solid #e2e6ed;
+}
+.lens .directory .dirLine,
+.lens .dirTitle,
+.lens .dirSearch,
+.lens .threadTitle,
+.lens .talkBar,
+.lens .talkFoot,
+.lens .projectRow,
+.lens .projectView h1 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.lens .directory .dirSearch {
+  padding: 0 10px;
+  background: #eaeef5;
+  border-radius: 10px;
+  color: #78859e;
+}
+.lens .dirSearch input {
+  width: 100%;
+  font-size: 13px;
+  padding: 8px 0;
+  background: none;
+  border: none;
+  outline: none;
+}
+.lens .dirSearch:focus-within {
+  box-shadow: inset 0 0 0 1px #779bee;
+}
+.lens .dirTitle {
+  color: #758098;
+  font-size: 12px;
+  font-weight: 600;
+  margin: 16px 0 5px;
+  padding-left: 9px;
+  min-height: 24px;
+}
+.lens .directory button {
+  margin: 0;
+  padding: 5px 6px;
+  min-height: 30px;
+  font-size: 13px;
+  font-weight: 450;
+  gap: 7px;
+  border-radius: 7px;
+  text-align: left;
+}
+.lens .directory :is(.dirSearch, .dirTitle) button,
+.lens .directory .dirLine button[aria-label] {
+  width: 24px;
+  min-height: 24px;
+  justify-content: center;
+  padding: 3px;
+  flex: none;
+}
+.lens .directory .dirTitle button:first-child {
+  margin-left: auto;
+}
+.lens .directory .dirTitle button[aria-pressed='true'] {
+  color: #214ca4;
+  background: #dfe9ff;
+}
+.lens .directory button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+.lens .directory .dirLine {
+  gap: 0;
+  border-radius: 8px;
+  margin: 2px 0;
+}
+.lens .dirLine:hover {
+  background: #e8edf5;
+}
+.lens .dirLine.picked {
+  background: #e1e9f9;
+}
+.lens .dirLine.picked button {
+  color: #23499c;
+}
+.lens .directory .dirLine button small {
+  font-size: 11px;
+  color: #8590a4;
+  margin: 0;
+}
+.lens .directory .dirLine button[aria-label] {
+  color: #8490a4;
+}
+.lens .directory .lucide {
+  width: 15px;
+  height: 15px;
+}
+.lens .directory .folderLine button:not([aria-label]) {
+  padding-left: 0;
+  font-weight: 550;
+}
+.lens .dirGroup .threadLine {
+  margin-left: 17px;
+  border-left: 1px solid #dde3ed;
+  padding-left: 5px;
+}
+.lens .directory .dirEmpty,
+.lens .directory > p {
+  font-size: 12px;
+  color: #75839e;
+  padding-left: 10px;
+}
+.lens .organize {
+  margin: auto;
+  width: min(410px, 94vw);
+  border: none;
+  border-radius: 20px;
+  box-shadow: 0 12px 70px #1f304133;
+  padding: 24px;
+  color: var(--ink);
+}
+.lens .organize::backdrop {
+  background: #1c2e4838;
+  backdrop-filter: blur(3px);
+}
+.lens .organize label,
+.lens .organize label input,
+.lens .organize label select {
+  display: block;
+  width: 100%;
+  max-width: none;
+}
+.lens .organize label input,
+.lens .organize label select {
+  margin: 6px 0 16px;
+  padding: 10px;
+  font-size: 15px;
+  color: var(--ink);
+}
+.lens .rail .organize button {
+  width: auto;
+  border: 1px solid #dfe5ef;
+  padding: 6px 11px;
+}
+.lens .rail .organize .primary {
+  background: #345ddd;
+  color: white;
+  padding: 10px 18px;
+  margin-top: 18px;
+}
+.lens .rail .organize button.danger,
+.lens .danger {
+  color: #b44038;
+}
+.lens .conversation {
+  max-width: 842px;
+  margin: auto;
+}
+.lens .conversation .welcome h1 {
+  font-size: clamp(29px, 3vw, 42px);
+  font-weight: 600;
+  letter-spacing: -1px;
+}
+.lens .conversation .talkComposer {
+  background: #fff;
+  min-width: 0;
+  width: 100%;
+  margin: 14px 0 0;
+  border-radius: 22px;
+  padding: 14px 16px;
+  border: 1px solid #dbe3ef;
+  box-shadow:
+    0 8px 32px #3758880e,
+    0 2px 5px #3758880a;
+}
+.lens .talkComposer:focus-within {
+  border-color: #91afe4;
+  box-shadow:
+    0 0 0 3px #477ee80b,
+    0 12px 35px -18px #26468a40;
+}
+.lens .talkComposer textarea {
+  display: block;
+  height: 88px;
+  min-height: 62px;
+  border: none;
+  background: none;
+  outline: none;
+  padding: 6px 4px;
+  margin: 0 0 8px;
+  font-size: 16px;
+  resize: vertical;
+}
+.lens .talkBar {
+  flex-wrap: wrap;
+}
+.lens .talkBar button,
+.lens .talkBar select,
+.lens .chips button {
+  padding: 6px 9px;
+  border-radius: 10px;
+  background: #f4f6fa;
+  color: #42526e;
+  border: 1px solid transparent;
+  font-size: 13px;
+  gap: 5px;
+}
+.lens .talkBar select {
+  color: #234e9f;
+  background: #eef4ff;
+}
+.lens .talkBar button[aria-expanded='true'],
+.lens .chips button {
+  background: #e5eeff;
+  color: #2454b0;
+}
+.lens .chips button {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.lens .talkBar .modelChip {
+  max-width: 200px;
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lens .talkBar button.sendChat {
+  margin-left: auto;
+  justify-content: center;
+  width: 37px;
+  height: 37px;
+  flex: none;
+  border-radius: 50%;
+  padding: 0;
+  color: white;
+  background: #1d314f;
+}
+.lens button.sendChat:disabled {
+  opacity: 0.36;
+}
+.lens .sendChat .lucide {
+  width: 20px;
+  height: 20px;
+}
+.lens .talkFoot {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  color: var(--dim);
+  font-size: 12px;
+  margin: 10px 5px 18px;
+}
+.lens .talkOptions {
+  border-top: 1px solid #e8edf4;
+  margin-top: 12px;
+  padding: 12px 3px 0;
+}
+.lens .talkOptions button {
+  font-size: 13px;
+  padding: 6px 9px;
+}
+.lens .talkOptions label {
+  margin: 6px 0;
+}
+.lens .talkOptions .agentProvider {
+  margin: 0;
+}
+.lens .entryTools button {
+  background: none;
+  color: #4e6283;
+  font-size: 13px;
+  border-color: #dfe6f2;
+}
+.lens .userBubble {
+  background: #edf2fb;
+  border-radius: 17px 17px 4px 17px;
+  margin-left: auto;
+  padding: 12px 16px;
+  width: fit-content;
+  max-width: 90%;
+  white-space: pre-wrap;
+  font-weight: 500;
+}
+.lens .threadTitle {
+  justify-content: space-between;
+  overflow-wrap: anywhere;
+}
+.lens .threadTitle h2 {
+  max-width: 84%;
+  font-size: 19px;
+}
+.lens .moduleDiscuss {
+  text-align: right;
+  margin: 0 0 12px;
+}
+.lens .moduleDiscuss button {
+  color: #315aaf;
+  background: #edf3ff;
+}
+.lens .projectView h1 {
+  font-size: 25px;
+  overflow-wrap: anywhere;
+  gap: 12px;
+}
+.lens .projectView .projectRow {
+  padding: 10px 0;
+  flex-wrap: wrap;
+  border-top: 1px solid #e9edf4;
+}
+.lens .projectRow button.plain {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  justify-content: start;
+  max-width: 100%;
+  padding-left: 0;
+}
+.lens .projectRow > span {
+  margin-right: auto;
+}
+.lens .fileEdit textarea {
+  height: 240px;
+}
+.lens .projectView input[hidden] {
+  display: none;
+}
+@media (max-width: 890px) {
+  .lens .drawerToggle {
+    display: inline-flex;
+  }
+  .lens .drawerShade {
+    display: block;
+    position: fixed;
+    inset: 0;
+    background: #0a1f423d;
+    z-index: 5;
+    border-radius: 0;
+  }
+  .lens .rail.drawerOpen {
+    inset: 0 auto 0 0;
+    width: min(330px, 90vw);
+    padding: 15px;
+    z-index: 6;
+    backdrop-filter: none;
+  }
+  .lens .rail.drawerOpen > .brand,
+  .lens .rail.drawerOpen > .drawerClose,
+  .lens .rail.drawerOpen > .resume {
+    display: flex;
+  }
+  .lens .rail.drawerOpen > .directory,
+  .lens .rail.drawerOpen > .shortcuts,
+  .lens .rail.drawerOpen > .utilities {
+    display: block;
+  }
+  .lens .rail.drawerOpen > .drawerClose {
+    position: absolute;
+    top: 18px;
+    right: 14px;
+    width: auto;
+  }
+  .lens .drawerOpen .shortcuts button {
+    flex-direction: row;
+    gap: 12px;
+  }
+  .lens .rail:not(.drawerOpen) .shortcuts button {
+    padding: 5px 0;
+    font-size: 12px;
+  }
+  .lens .rail.drawerOpen .directory {
+    margin-bottom: 24px;
+  }
+}
+@media (max-width: 620px) {
+  .lens .canvas header {
+    gap: 5px;
+  }
+  .lens .canvas .mock,
+  .lens .talkBar button span {
+    display: none;
+  }
+  .lens .talkBar {
+    gap: 4px;
+  }
+  .lens .talkBar .modelChip {
+    max-width: 78px;
+  }
+  .lens .talkBar button,
+  .lens .talkBar select {
+    padding: 5px;
+    font-size: 12px;
+  }
+  .lens .talkBar button.sendChat {
+    width: 30px;
+    height: 30px;
+  }
+  .lens .talkComposer textarea {
+    height: 83px;
+  }
+  .lens .conversation .talkComposer {
+    padding: 12px 9px;
+  }
+  .lens .entryTools button {
+    padding: 6px;
+  }
+  .lens .talkFoot {
+    font-size: 11px;
+  }
+  .lens .conversation .welcome h1 {
+    font-size: 27px;
+  }
+  .lens .talkOptions .agentProvider select {
+    flex-basis: 100%;
+  }
+}
+
+@media (min-width: 891px) {
+  .lens .directory {
+    overflow: auto;
+    min-height: 130px;
+    scrollbar-width: thin;
+  }
+  .lens .rail > .shortcuts,
+  .lens .rail > .utilities,
+  .lens .rail > .brand {
+    flex: none;
+  }
+}
+@media (max-width: 620px) {
+  .lens .keyTips {
+    display: none;
+  }
+  .lens .talkFoot {
+    justify-content: flex-end;
+  }
+}
+.lens .conversation .agentResult .row {
+  gap: 7px;
+}
+.lens .conversation .agentResult .row button.plain {
+  color: #496083;
+  font-size: 13px;
+  padding: 6px;
+}
+.lens .conversation .agentResult .row details {
+  border: none;
+  margin: 0;
+}
+.lens .conversation .agentResult .row details summary {
+  font-size: 13px;
+  color: #496083;
+}
+.lens .conversation .threadTitle h2 {
+  line-height: 1.4;
+}
+.lens .conversation .entryTools {
+  margin-top: -6px;
+}
+.lens .projectView h1 {
+  max-width: 100%;
+}
+.lens .canvas .context {
+  max-width: 45%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.lens .conversation .welcome h1 {
+  overflow-wrap: anywhere;
+}

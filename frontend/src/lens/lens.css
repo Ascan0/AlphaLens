@@ -491,40 +491,9 @@
   color: #556683;
   margin: 14px 0 30px;
 }
-.lens .composer {
-  background: #fff;
-  padding: 21px 23px 17px;
-  border: 1px solid #dae3f4;
-  border-radius: 22px;
-  box-shadow:
-    0 15px 42px -18px #203f8e38,
-    0 3px 6px #234b9d06,
-    0 0 0 4px #ffffff50;
-}
-.lens .composer:focus-within {
-  border-color: #7ca4fd;
-  box-shadow:
-    0 0 0 4px #d6e3fe88,
-    0 12px 35px -18px #26468a40;
-}
-.lens .composer textarea {
-  display: block;
-  resize: none;
-  outline: none;
-  border: none;
-  background: none;
-  height: 87px;
-  margin: 0;
-  padding: 0 1px;
-  font-size: 17px;
-  line-height: 1.7;
-}
 .lens textarea::placeholder,
 .lens input::placeholder {
   color: #8491a9;
-}
-.lens .composer .spread {
-  margin: 8px 0 0;
 }
 .lens button.tool {
   color: #455777;
@@ -533,11 +502,6 @@
   border: 1px solid #edf0f6;
   border-radius: 20px;
   padding: 7px 12px;
-}
-.lens .composer button.primary {
-  padding: 10px 19px;
-  border-radius: 14px;
-  gap: 12px;
 }
 .lens .galleryHeading {
   margin: 43px 0 17px;
@@ -863,34 +827,6 @@
     font-size: 14px;
     margin: 12px 0 20px;
     color: #40516d;
-  }
-  .lens .composer {
-    padding: 15px;
-    border-radius: 17px;
-  }
-  .lens .composer textarea {
-    font-size: 16px;
-    height: 77px;
-  }
-  .lens .composer .row {
-    gap: 5px;
-  }
-  .lens .composer button.tool {
-    font-size: 12px;
-    padding: 7px 8px;
-  }
-  .lens .composer button.tool svg {
-    width: 14px;
-  }
-  .lens .composer .spread {
-    gap: 6px;
-  }
-  .lens .composer button.primary {
-    font-size: 13px;
-    gap: 5px;
-    padding: 8px 11px;
-    margin-left: auto;
-    border-radius: 10px;
   }
   .lens .galleryHeading {
     margin: 30px 0 12px;

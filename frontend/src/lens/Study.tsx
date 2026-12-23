@@ -298,7 +298,7 @@ export function StudyView({
             )}
           </div>
           {research && (
-            <button onClick={research}>在助手中比较历史表现 →</button>
+            <button onClick={research}>用研究模式比较历史表现 →</button>
           )}
         </>
       )}

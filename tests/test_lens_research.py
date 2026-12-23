@@ -597,3 +597,88 @@ def test_research_resume_does_not_repeat_trials(client, monkeypatch):
     assert client.post(path + "resume", json={}).is_success
     assert wait_task(client, sid)["status"] == "done"
     assert len(calls) == 6
+
+
+def test_project_lifecycle_and_thread_search(client):
+    legacy = client.post("memories", json=dict(scope="project", project="旧研究", text="避开高波动")).json()[0]
+    p = client.get("projects").json()[0]
+    assert p["name"] == "旧研究"
+    assert client.post("projects", json={"name": "旧研究"}).status_code == 422
+    pid = p["id"]
+    assert client.post("projects", json=dict(id=pid, name="新研究")).is_success
+    assert client.get("memories").json()[0] == dict(legacy, project="新研究")
+    path = "sessions/" + uuid4().hex
+    payload = dict(job=job(), text="行情", project_id=pid)
+    for text in ("行情", "检查行情覆盖"):
+        assert client.post(path + "/tasks", json=dict(payload, text=text)).is_success
+        assert wait_task(client, path)["status"] == "done"
+    assert client.post(path + "/organize", json=dict(title="复盘", pinned=True, project=pid)).is_success
+    found = client.get("sessions", params={"q": "覆盖"}).json()[0]
+    assert found["pinned"] and found["label"] == "复盘" and found["count"] == 2
+    assert not client.get("sessions", params={"q": "不存在"}).json()
+    assert client.post(path + "/organize", json=dict(project=pid, archived=True)).is_success
+    assert client.post(path + "/tasks", json=payload).status_code == 409
+    assert client.post("projects/" + pid + "/delete", json={}).status_code == 409
+    assert client.post(path + "/organize", json=dict(project="")).is_success
+    assert client.post(path + "/tasks", json=payload).status_code == 409
+    assert client.post(path + "/tasks", json=dict(payload, project_id="")).is_success
+    assert not wait_task(client, path)["turns"]
+    assert client.post("memories/" + legacy["id"] + "/delete", json={}).is_success
+    assert client.post("projects/" + pid + "/delete", json={}).is_success
+    assert client.post(path + "/clear", json={}).is_success
+    assert not client.get("sessions").json()
+
+
+def test_attachment_consent_and_versioning(client, monkeypatch):
+    calls = []
+
+    def stub(url, payload, api_key, timeout=90):
+        msgs = payload["messages"]
+        answer = dict(ok=True)
+        if len(msgs) > 1:
+            calls.append(json.loads(msgs[1]["content"]))
+            answer = (
+                dict(observation="完成", uncertainty="仅测试")
+                if "observation" in msgs[0]["content"]
+                else dict(tools=["coverage"])
+            )
+        return dict(choices=[dict(message=dict(content=json.dumps(answer)))])
+
+    monkeypatch.setattr(llm, "_post", stub)
+    cfg = dict(
+        base_url="https://example.invalid/v1", model="fixture", api_key="local-test-key", label="测试", save=True
+    )
+    assert client.post("connection", json=cfg).is_success
+    profile = client.get("connection").json()["active"]
+    a, b = [client.post("projects", json={"name": n}).json()["id"] for n in ("A", "B")]
+    base = "projects/" + a + "/files"
+    assert client.post(base, json=dict(name="../a.md", text="no")).status_code == 422
+    data = dict(name="想法.md", text="一份只对本次授权的笔记")
+    f = client.post(base, json=data).json()
+    assert client.post(base, json=data).status_code == 409
+    token = f["id"] + ":" + f["revision"]
+    path = "sessions/" + uuid4().hex
+    payload = dict(job=job(), text="检查行情覆盖", project_id=a, profile=profile, use_model=True)
+
+    def post(**kw):
+        return client.post(path + "/tasks", json=dict(payload, **kw))
+
+    assert post(files=[token], project_id=b).status_code == 409
+    assert post(files=[token], use_model=False).status_code == 422
+    assert post(context=dict(scope="project", project="B")).status_code == 409
+    assert post(project_id="", context=dict(scope="project", project="A")).status_code == 422
+    assert not calls
+    assert post(files=[token]).is_success
+    row = wait_task(client, path)
+    assert row["files"] == [data["name"]] and row["status"] == "done"
+    assert calls[0]["context"]["references"][0]["text"] == data["text"]
+    assert data["text"] not in client.get(path).text
+    assert post().is_success
+    assert wait_task(client, path)["turns"] == 0
+    assert "references" not in calls[-1]["context"]
+    revised = client.post(base, json=dict(data, id=f["id"], revision=f["revision"], text="已更新")).json()
+    assert post(files=[token]).status_code == 409
+    assert client.post(base + "/" + f["id"] + "/" + revised["revision"] + "/delete", json={}).is_success
+    assert not client.get(base).json()
+    assert client.post("projects", json=dict(id=a, name="A", archived=True)).is_success
+    assert post().status_code == 409

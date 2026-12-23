@@ -1,6 +1,15 @@
 import { StudyView, Study, Reference, References, Option } from './Study'
-import { useEffect, useRef, useState } from 'react'
-import { BrainCircuit, Check, Sparkles, X } from 'lucide-react'
+import { type ReactNode, useEffect, useRef, useState } from 'react'
+import {
+  ArrowUp,
+  BrainCircuit,
+  Check,
+  FilePlus2,
+  Paperclip,
+  Settings2,
+  X,
+} from 'lucide-react'
+import { type LibraryState, token } from './Projects'
 import { Config } from './Connections'
 import { call, Rule, Strategy, Plan } from './types'
 import { explain } from './phrasing'
@@ -58,15 +67,28 @@ export function MemoryControl({
   context,
   set,
   full = false,
+  projectName = '',
+  draft = '',
+  changed,
   manage,
 }: {
   context: Context
-  set: (c: Context) => void
+  set: (c: Context, using?: boolean) => void
   full?: boolean
+  projectName?: string
+  draft?: string
+  changed?: () => void
   manage?: () => void
 }) {
   const [all, list] = useState<Memory[]>([]),
-    [item, edit] = useState(empty),
+    [item, edit] = useState<Memory>(() => ({
+      ...empty,
+      project: projectName,
+      scope: projectName ? 'project' : 'personal',
+      text: draft,
+    })),
+    [filter, filterBy] = useState(projectName || '*'),
+    [notice, notify] = useState(''),
     [err, fail] = useState('')
   const scope = context.scope
   const project = context.project
@@ -83,7 +105,7 @@ export function MemoryControl({
     }
   }, [full, scope])
   const projects = Array.from(
-    new Set(all.map((x) => x.project).filter(Boolean)),
+    new Set([projectName, ...all.map((x) => x.project)].filter(Boolean)),
   )
   const available = all.filter(
     (x) =>
@@ -99,7 +121,20 @@ export function MemoryControl({
         remove ? {} : m,
       )
       list(v)
-      edit(empty)
+      edit({
+        ...empty,
+        project: projectName,
+        scope: projectName ? 'project' : 'personal',
+      })
+      notify(
+        remove
+          ? '已删除记忆'
+          : m.id
+            ? '已更新，需重新勾选才能使用'
+            : '已保存。点击下方「在对话中使用」可立即引用。',
+      )
+      changed?.()
+      if (!remove) filterBy(m.scope === 'personal' ? '' : m.project)
       set({ ...context, include: context.include.filter((id) => id !== m.id) })
     } catch (e) {
       fail((e as Error).message)
@@ -112,31 +147,26 @@ export function MemoryControl({
           <select
             aria-label="记忆范围"
             value={scope}
-            onChange={(e) => set({ ...freshContext(), scope: e.target.value })}
+            onChange={(e) =>
+              set({
+                ...freshContext(),
+                scope: e.target.value,
+                project: e.target.value === 'project' ? projectName : '',
+              })
+            }
           >
-            {Object.entries(scopes).map(([k, l]) => (
-              <option key={k} value={k}>
-                {l}
-              </option>
-            ))}
-          </select>
-          {scope === 'project' && (
-            <select
-              aria-label="选择研究项目"
-              value={project}
-              onChange={(e) =>
-                set({ ...context, project: e.target.value, include: [] })
-              }
-            >
-              <option value="">选择项目</option>
-              {projects.map((p) => (
-                <option key={p}>{p}</option>
+            {Object.entries(scopes)
+              .filter(([k]) => k !== 'project' || !!projectName)
+              .map(([k, l]) => (
+                <option key={k} value={k}>
+                  {l}
+                </option>
               ))}
-            </select>
-          )}
+          </select>
+          {scope === 'project' && <span>{projectName}</span>}
           <span className="muted">
             {scope === 'independent'
-              ? '仅衔接本次对话'
+              ? '不读取长期记忆'
               : '仅使用勾选项 · ' + context.include.length + ' 条'}
           </span>
           <button className="plain" onClick={manage}>
@@ -176,6 +206,11 @@ export function MemoryControl({
       <p>
         只有你在这里保存的条目才会成为长期记忆。新任务默认独立，历史对话与模拟成交不会自动参与训练。
       </p>
+      {draft && !notice && (
+        <p className="note">
+          从本轮提取的候选记忆，尚未保存。请核对措辞和适用范围。
+        </p>
+      )}
       <div className="formGrid">
         <label>
           保存范围
@@ -243,41 +278,90 @@ export function MemoryControl({
         文字供授权的大模型参考。本地模式只建议排序。请勿保存密钥或账户信息。修改后需重新勾选。
       </p>
       {err && <p className="warning">{err}</p>}
-      <h3>本机条目 · {all.length}</h3>
-      {all.map((x) => (
-        <div key={x.id} className="memoryRow">
-          <div>
-            <strong>
-              {x.project || '个人'} · {rankings[x.ranking]}
-            </strong>
-            <p>{x.text}</p>
+      {notice && (
+        <p className="note" role="status">
+          {notice}
+        </p>
+      )}
+      <div className="spread">
+        <h3>已保存的记忆</h3>
+        <select
+          aria-label="筛选记忆"
+          value={filter}
+          onChange={(e) => filterBy(e.target.value)}
+        >
+          <option value="*">全部记忆</option>
+          <option value="">个人记忆</option>
+          {projects.map((p) => (
+            <option key={p}>{p}</option>
+          ))}
+        </select>
+      </div>
+      {all
+        .filter((x) => filter === '*' || filter === x.project)
+        .map((x) => (
+          <div key={x.id} className="memoryRow">
+            <div>
+              <strong>
+                {x.project || '个人'} · {rankings[x.ranking]}
+              </strong>
+              <p>{x.text}</p>
+            </div>
+            <div className="row">
+              {x.enabled &&
+                (x.scope === 'personal' ||
+                  (projectName && projectName === x.project)) &&
+                manage && (
+                  <button
+                    onClick={() => {
+                      set(
+                        {
+                          scope: x.scope,
+                          project: x.project,
+                          include: context.include.includes(x.id!)
+                            ? context.include
+                            : context.scope === x.scope &&
+                                context.project === x.project
+                              ? [...context.include, x.id!]
+                              : [x.id!],
+                        },
+                        true,
+                      )
+                      manage()
+                    }}
+                  >
+                    在对话中使用
+                  </button>
+                )}
+              <button
+                onClick={() => {
+                  edit(x)
+                  notify('')
+                  window.scrollTo(0, 0)
+                }}
+              >
+                编辑
+              </button>
+              <button onClick={() => write({ ...x, enabled: !x.enabled })}>
+                {x.enabled ? '停用' : '启用'}
+              </button>
+              <button
+                onClick={() =>
+                  confirm('删除这条记忆？已保存的策略不受影响。') &&
+                  write(x, true)
+                }
+              >
+                删除
+              </button>
+            </div>
           </div>
-          <div className="row">
-            <button onClick={() => edit(x)}>编辑</button>
-            <button onClick={() => write({ ...x, enabled: !x.enabled })}>
-              {x.enabled ? '停用' : '启用'}
-            </button>
-            <button
-              onClick={() =>
-                confirm('删除这条记忆？已保存的策略不受影响。') &&
-                write(x, true)
-              }
-            >
-              删除
-            </button>
-          </div>
-        </div>
-      ))}
+        ))}
     </section>
   )
 }
 
-export function resetSession() {
-  const x = crypto.randomUUID().split('-').join('')
-  sessionStorage.setItem('alpha-session', x)
-  return x
-}
 type Run = {
+  files?: string[]
   id: string
   text: string
   mode: string
@@ -302,12 +386,15 @@ type Run = {
   strategy: Strategy
   version?: string
 }
-type Recent = { sid: string; label: string; created: string; status: string }
 const active = (r?: Run) =>
   !!r && ['running', 'pausing', 'cancelling'].includes(r.status)
 
-export function Assistant({
-  seed,
+export function Conversation({
+  lib,
+  intro,
+  examples,
+  tools,
+  remember,
   chooseStudy,
   training,
   reload,
@@ -325,7 +412,11 @@ export function Assistant({
   apply,
   fields,
 }: {
-  seed?: string
+  lib: LibraryState
+  intro?: ReactNode
+  examples?: (send: (text: string) => void) => ReactNode
+  tools?: ReactNode
+  remember: (draft: string) => void
   chooseStudy: (a: Reading, path: Option, text: string, train: boolean) => void
   training?: import('./Laboratory').LabHint
   reload: () => Promise<unknown>
@@ -351,27 +442,37 @@ export function Assistant({
   apply: (x: Reading, text: string) => void
   fields: Record<string, string>
 }) {
-  const ref = useRef<HTMLDialogElement>(null)
-  const [sid, selectSession] = useState(
-    () => sessionStorage.getItem('alpha-session') || resetSession(),
-  )
+  const { sid, seed } = lib
   const [cfg, config] = useState<Config>(),
-    [rows, list] = useState<Run[]>([]),
-    [recent, archives] = useState<Recent[]>()
+    [rows, list] = useState<Run[]>([])
+  const [panel, pick] = useState('')
+  const [savedMemories, memories] = useState<Memory[]>([])
+  const prompt = useRef<HTMLTextAreaElement>(null)
+  const lastStatus = useRef('')
   const [q, input] = useState(
       () => seed || sessionStorage.getItem('alpha-prompt-' + sid) || '',
     ),
     [error, fail] = useState(''),
     [pending, wait] = useState(false),
-    [mode, select] = useState(seed ? 'research' : 'assist'),
+    [mode, select] = useState(
+      seed
+        ? 'research'
+        : sessionStorage.getItem('alpha-mode-' + sid) || 'assist',
+    ),
     [multi, setMulti] = useState(true)
-  const [carry, link] = useState(true),
+  const [carry, link] = useState(
+      () => sessionStorage.getItem('alpha-carry-' + sid) !== 'off',
+    ),
     [refresh, refreshNow] = useState(0),
     [ready, loaded] = useState(false)
   useEffect(() => {
     if (q) sessionStorage.setItem('alpha-prompt-' + sid, q)
     else sessionStorage.removeItem('alpha-prompt-' + sid)
   }, [sid, q])
+  useEffect(() => {
+    sessionStorage.setItem('alpha-mode-' + sid, mode)
+    sessionStorage.setItem('alpha-carry-' + sid, carry ? 'on' : 'off')
+  }, [sid, mode, carry])
   const latest = rows[rows.length - 1]
   const running = active(latest)
   const locked = running || latest?.status === 'paused'
@@ -381,7 +482,10 @@ export function Assistant({
   const destination =
     cfg?.profiles.find((x) => x.id === cfg.active)?.label || cfg?.model
   useEffect(() => {
-    ref.current?.showModal()
+    if (seed) lib.prefill('')
+    call<Memory[]>('memories')
+      .then(memories)
+      .catch((e) => fail(e.message))
     call<Config>('connection')
       .then(config)
       .catch((e) => fail(e.message))
@@ -394,6 +498,11 @@ export function Assistant({
         const data = await call<Run[]>(base)
         if (!alive) return
         list(data)
+        const recent = data[data.length - 1]
+        if (recent && recent.id + recent.status !== lastStatus.current) {
+          lastStatus.current = recent.id + recent.status
+          lib.refresh()
+        }
         loaded(true)
         if (active(data[data.length - 1]))
           timer = window.setTimeout(fetchRuns, 650)
@@ -413,19 +522,6 @@ export function Assistant({
   function nav(n: number) {
     close()
     go(n)
-  }
-  function changeSession(id?: string) {
-    const next = id || resetSession()
-    sessionStorage.setItem('alpha-session', next)
-    selectSession(next)
-    list([])
-    loaded(false)
-    archives(undefined)
-    input(sessionStorage.getItem('alpha-prompt-' + next) || '')
-    set(freshContext())
-    fail('')
-    link(true)
-    refreshNow((n) => n + 1)
   }
   async function act(fn: () => Promise<void>) {
     wait(true)
@@ -449,12 +545,39 @@ export function Assistant({
     )
   }
   function run(text: string) {
-    if (pending || locked || !ready) return
+    if (pending || locked || !ready || !job.snapshot || !lib.ready) return
+    if (lib.attached.length !== activeFiles.length) {
+      fail('项目文件尚未就绪，请重新选择引用。')
+      return
+    }
+    if (lib.attached.length && !enabled) {
+      fail('请启用大模型解读引用文件，或移除附件。')
+      pick('model')
+      return
+    }
+    if (
+      lib.attached.length &&
+      !confirm(
+        '将以下本地文件的完整内容发送至 ' +
+          destination +
+          '（' +
+          cfg?.base_url +
+          '）？\n' +
+          lib.files
+            .filter((f) => lib.attached.includes(token(f)))
+            .map((f) => f.name)
+            .join('、'),
+      )
+    )
+      return
+    pick('')
     const cross =
       enabled && carry && previous.some((x) => x.profile !== cfg?.active)
     if (cross && !confirmTransfer()) return
     void act(async () => {
       await call(base + '/tasks', {
+        project_id: lib.pid,
+        files: lib.attached,
         job,
         text,
         version,
@@ -464,7 +587,16 @@ export function Assistant({
         context,
         use_model: enabled,
         mode,
-        multi: mode === 'research' && multi && text === q.trim(),
+        multi:
+          mode === 'research' &&
+          multi &&
+          ![
+            '检查行情覆盖',
+            '预览候选数量',
+            '查看训练条件',
+            '分析回测',
+            '检查模拟盘',
+          ].includes(text),
         profile: cfg?.active || '',
         carry,
         transfer: cross,
@@ -474,6 +606,8 @@ export function Assistant({
         input('')
       }
       loaded(false)
+      lib.refresh()
+      window.scrollTo(0, 0)
     })
   }
   function control(action: string) {
@@ -485,8 +619,11 @@ export function Assistant({
     if (
       action === 'resume' &&
       latest.profile !== 'local' &&
-      !cross &&
-      !confirm('继续使用模型处理这项任务及发起时勾选的偏好？')
+      (!cross || !!latest.files?.length) &&
+      !confirm(
+        '继续使用模型处理这项任务及发起时勾选的偏好和附件？' +
+          (latest.files || []).join('、'),
+      )
     )
       return
     void act(async () => {
@@ -510,7 +647,10 @@ export function Assistant({
           {r.providers?.length > 1 ? r.providers.join(' → ') : r.model} ·{' '}
           {r.source} · {r.asof} · 衔接 {r.turns} 轮 · {r.elapsed} 秒
         </div>
-        {now && <h3>{r.text}</h3>}
+        {now && <h3 className="userBubble">{r.text}</h3>}
+        {!!r.files?.length && (
+          <p className="muted">引用文件 · {r.files.join('、')}</p>
+        )}
         <div className="spread">
           <strong aria-live="polite">{r.message}</strong>
           {r.calls > 0 && (
@@ -567,6 +707,16 @@ export function Assistant({
         {a?.study && (
           <StudyView
             data={a.study}
+            research={
+              now && same && !a.study.full
+                ? () => {
+                    select('research')
+                    setMulti(true)
+                    input(r.text)
+                    prompt.current?.focus()
+                  }
+                : undefined
+            }
             fields={fields}
             choose={
               same
@@ -663,9 +813,97 @@ export function Assistant({
             )}
           </>
         )}
+        {a && (
+          <div className="row">
+            <button
+              className="plain"
+              onClick={() => {
+                const clauses = r.text
+                  .split(/[，。；、,;\n]/)
+                  .filter((x) =>
+                    /偏好|习惯|希望|倾向|更看重|优先|喜欢|不要|只看|避免|倾向|不超过|不低于|记住/.test(
+                      x,
+                    ),
+                  )
+                const ruleText = draft?.rules
+                  .map((rule) => explain(rule, fields))
+                  .join(draft.join === 'all' ? '，' : ' 或 ')
+                const note = clauses.length
+                  ? clauses.join('，')
+                  : ruleText || r.text
+                remember(
+                  ('研究偏好：' + note.replace(/^请?记住[，：:]?/, '')).slice(
+                    0,
+                    300,
+                  ),
+                )
+              }}
+            >
+              <BrainCircuit />
+              提取记忆
+            </button>
+            {lib.pid && (
+              <button
+                className="plain"
+                onClick={() => {
+                  const note = [
+                    '# ' + r.text,
+                    '观察日 ' + r.asof + ' · ' + r.source + ' · ' + r.model,
+                    a.advice?.observation,
+                    a.advice?.uncertainty,
+                    draft &&
+                      '筛选条件（' +
+                        (draft.join === 'all' ? '全部满足' : '任一满足') +
+                        '）',
+                    ...(draft?.rules.map(
+                      (rule) => '- ' + explain(rule, fields),
+                    ) || []),
+                    ...(draft?.unresolved.map((x) => '待澄清 · ' + x) || []),
+                    ...(a.study?.paths.map(
+                      (option) =>
+                        '## ' +
+                        option.id +
+                        ' · ' +
+                        option.name +
+                        '\n' +
+                        option.rules
+                          .map((rule) => '- ' + explain(rule, fields))
+                          .join('\n'),
+                    ) || []),
+                    ...r.trace.map((step) => step.title + ' · ' + step.result),
+                    a.study?.review?.observation,
+                    a.study?.review?.uncertainty,
+                  ]
+                    .filter(Boolean)
+                    .join('\n\n')
+                  lib.setExported({
+                    pid: lib.pid,
+                    name: '研究记录-' + r.id.slice(-6) + '.md',
+                    text: note,
+                  })
+                  lib.inspect(lib.pid)
+                  nav(9)
+                }}
+              >
+                <FilePlus2 />
+                存为项目笔记
+              </button>
+            )}
+            {!!a.used.length && (
+              <details>
+                <summary>已用记忆 · {a.used.length}</summary>
+                {a.used.map((id) => (
+                  <p className="muted" key={id}>
+                    {savedMemories.find((m) => m.id === id)?.text || '已删除'}
+                    （当前条目）
+                  </p>
+                ))}
+              </details>
+            )}
+          </div>
+        )}
         {now && a && (
           <>
-            <p className="muted">本轮读取 {a.used.length} 条授权记忆</p>
             <div className="row">
               {here && r.trace.some((x) => x.tool === 'lab') && (
                 <button onClick={() => nav(7)}>前往训练工作台</button>
@@ -684,76 +922,25 @@ export function Assistant({
       </div>
     )
   }
+  const modeHint =
+    mode === 'research'
+      ? '比较假设并验证历史表现'
+      : mode === 'assist'
+        ? '描述想法，生成可编辑的选股条件'
+        : '查询数据或解释研究结果'
+  const activeFiles = lib.files.filter((f) => lib.attached.includes(token(f)))
+  const readyToSend =
+    ready && lib.ready && !locked && !!job.snapshot && !pending
+  function panelButton(id: string) {
+    pick(panel === id ? '' : id)
+  }
   return (
-    <dialog
-      className="agentSide intel"
-      ref={ref}
-      aria-label="研究助手"
-      onCancel={close}
-    >
-      <div className="agentHeading spread">
-        <div className="row">
-          <Sparkles />
-          <h2>研究助手</h2>
-        </div>
-        <div className="row">
-          <button disabled={pending} onClick={() => changeSession()}>
-            新会话
-          </button>
-          <button aria-label="关闭助手" onClick={close}>
-            <X />
-          </button>
-        </div>
-      </div>
-      <div className="spread">
-        <span className="muted">
-          {job.source} · {job.asof} · {job.strategy.rules.length} 条规则
-        </span>
-        <button
-          className="plain"
-          disabled={pending}
-          onClick={() =>
-            recent
-              ? archives(undefined)
-              : act(async () => archives(await call<Recent[]>('sessions')))
-          }
-        >
-          会话记录
-        </button>
-      </div>
-      {recent && (
-        <div className="archive">
-          <p className="muted">
-            仅在本机保存。打开会话不会切换当前行情与策略。
-          </p>
-          {recent.map((r) => (
-            <button
-              key={r.sid}
-              className={sid === r.sid ? 'activeExp' : ''}
-              onClick={() => changeSession(r.sid)}
-            >
-              {r.label}
-              <br />
-              <small>
-                {r.created.replace('T', ' ')} · {r.status}
-              </small>
-            </button>
-          ))}
-          {!recent.length && <p>暂无会话</p>}
-          {rows.length > 0 && !locked && (
-            <button
-              onClick={() =>
-                confirm('永久删除本次会话的任务与问答记录？') &&
-                act(async () => {
-                  await call(base + '/clear', {})
-                  sessionStorage.removeItem('alpha-prompt-' + sid)
-                  changeSession()
-                })
-              }
-            >
-              删除当前会话记录
-            </button>
-          )}
+    <section className="conversation intel" aria-label="研究对话">
+      {!latest && ready && intro}
+      {latest && (
+        <div className="threadTitle">
+          <h2>{lib.current?.label || rows[0].text.slice(0, 40)}</h2>
+          <span className="muted">{rows.length} 轮</span>
         </div>
       )}
       <div className="muted">
@@ -777,133 +964,295 @@ export function Assistant({
           ))}
         </details>
       )}
-      <fieldset disabled={pending}>
-        <div className="agentProvider row">
-          {cfg?.configured ? (
-            <label>
-              <input
-                type="checkbox"
-                checked={remote}
-                onChange={(e) => toggle(e.target.checked)}
-              />
-              使用大模型
-            </label>
-          ) : null}
-          {!!cfg?.profiles.length && (
-            <select
-              aria-label="助手模型"
-              value={cfg.active}
-              onChange={(e) => {
-                const id = e.target.value
-                void act(async () => {
-                  config(
-                    await call<Config>('connection/' + id + '/activate', {}),
-                  )
-                  window.dispatchEvent(new Event('alpha-profile'))
-                  await reload()
-                })
-              }}
-            >
-              {cfg.active === 'environment' && (
-                <option value="environment" disabled>
-                  环境配置
-                </option>
-              )}
-              {cfg.profiles.map((x) => (
-                <option value={x.id} key={x.id}>
-                  {x.label} · {x.model} · {x.id.slice(-5)}
-                </option>
-              ))}
-            </select>
-          )}
-          <button className="plain" onClick={() => nav(6)}>
-            配置大模型
-          </button>
-        </div>
-        <MemoryControl context={context} set={set} manage={() => nav(8)} />
-        {previous.length > 0 && (
-          <label className="muted">
-            <input
-              type="checkbox"
-              checked={carry}
-              onChange={(e) => link(e.target.checked)}
-            />
-            衔接最近 4 轮内的同范围摘要
-          </label>
+      {latest && renderRun(latest, true)}
+      <fieldset disabled={pending} className="talkComposer">
+        {(lib.attached.length > 0 || context.include.length > 0) && (
+          <div className="row chips">
+            {activeFiles.map((f) => (
+              <button
+                key={f.id}
+                onClick={() =>
+                  lib.attach(lib.attached.filter((x) => x !== token(f)))
+                }
+              >
+                <Paperclip />
+                {f.name}
+                <X />
+              </button>
+            ))}
+            {context.include.map((id) => (
+              <button
+                key={id}
+                onClick={() =>
+                  set({
+                    ...context,
+                    include: context.include.filter((x) => x !== id),
+                  })
+                }
+              >
+                <BrainCircuit />
+                {savedMemories.find((m) => m.id === id)?.text.slice(0, 22) ||
+                  '记忆'}
+                <X />
+              </button>
+            ))}
+          </div>
         )}
-        <div className="labTabs">
-          {[
-            ['ask', '问答'],
-            ['assist', '协作'],
-            ['research', '研究'],
-          ].map(([k, v]) => (
-            <button key={k} aria-pressed={mode === k} onClick={() => select(k)}>
-              {v}
-            </button>
-          ))}
-        </div>
-        {mode === 'research' && (
-          <label className="multiCheck">
-            <input
-              type="checkbox"
-              checked={multi}
-              onChange={(e) => setMulti(e.target.checked)}
-            />
-            多假设对照 · 专业 Agent 协作
-          </label>
-        )}
-        <p className="muted">
-          {mode === 'research'
-            ? multi
-              ? '固定明确条件，对照三种解释，分别回测和复核成本。'
-              : '预览后做临时回测，模糊词仍会触发多方案研究。'
-            : mode === 'ask'
-              ? '只查询与解释，不生成条件草稿。'
-              : '起草和预览筛选条件，由你决定是否采用。'}
-          {enabled
-            ? '将向 ' +
-              cfg?.model +
-              ' 发送问题、规则、勾选偏好和相关摘要，最多 6 次调用。'
-            : '本机使用规则和当前数据。'}
-        </p>
-        <div className="row">
-          {[
-            '检查行情覆盖',
-            '预览候选数量',
-            '查看训练条件',
-            ...(version ? ['分析回测'] : []),
-            ...(account ? ['检查模拟盘'] : []),
-          ].map((x) => (
-            <button key={x} disabled={locked || !ready} onClick={() => run(x)}>
-              {x}
-            </button>
-          ))}
-        </div>
         <textarea
-          aria-label="助手问题"
+          ref={prompt}
+          aria-label="选股想法"
           value={q}
           maxLength={1500}
           placeholder={
             latest?.result?.study
-              ? '例如，选 B，增加股价大于 12 元'
-              : '例如，找长期横盘、可能刚启动的股票'
+              ? '继续追问，例如，选 B，增加股价大于 12 元'
+              : latest
+                ? '继续这次研究…'
+                : modeHint + '…'
           }
+          onKeyDown={(e) => {
+            if (
+              !e.nativeEvent.isComposing &&
+              e.key === 'Enter' &&
+              !e.shiftKey &&
+              q.trim()
+            ) {
+              e.preventDefault()
+              run(q.trim())
+            }
+          }}
           onChange={(e) => input(e.target.value)}
         />
-        <button
-          className="primary"
-          disabled={!ready || locked || !q.trim()}
-          onClick={() => run(q.trim())}
-        >
-          {locked ? '任务进行中' : '发送并执行'}
-        </button>
+        <div className="talkBar">
+          <select
+            aria-label="对话模式"
+            value={mode}
+            onChange={(e) => select(e.target.value)}
+          >
+            <option value="ask">问答</option>
+            <option value="assist">协作</option>
+            <option value="research">研究</option>
+          </select>
+          <button
+            className="modelChip"
+            aria-label="选择模型"
+            aria-expanded={panel === 'model'}
+            onClick={() => panelButton('model')}
+          >
+            {enabled ? cfg?.model || '大模型' : '本机规则'}
+          </button>
+          <button
+            aria-label="记忆与上下文"
+            title="记忆与上下文"
+            aria-expanded={panel === 'memory'}
+            onClick={() => panelButton('memory')}
+          >
+            <BrainCircuit />
+            <span>记忆</span>
+          </button>
+          {lib.pid && (
+            <button
+              aria-label="引用项目文件"
+              title="引用项目文件"
+              aria-expanded={panel === 'files'}
+              onClick={() => panelButton('files')}
+            >
+              <Paperclip />
+              <span>文件</span>
+            </button>
+          )}
+          <button
+            aria-label="研究选项"
+            title="研究选项"
+            aria-expanded={panel === 'tools'}
+            onClick={() => panelButton('tools')}
+          >
+            <Settings2 />
+          </button>
+          <button
+            aria-label="发送"
+            className="primary sendChat"
+            disabled={!readyToSend || !q.trim()}
+            onClick={() => run(q.trim())}
+          >
+            <ArrowUp />
+          </button>
+        </div>
+        {panel && (
+          <div className="talkOptions">
+            {panel === 'model' && (
+              <>
+                <div className="agentProvider row">
+                  {cfg?.configured ? (
+                    <label>
+                      <input
+                        type="checkbox"
+                        checked={remote}
+                        onChange={(e) => toggle(e.target.checked)}
+                      />
+                      使用大模型
+                    </label>
+                  ) : null}
+                  {!!cfg?.profiles.length && (
+                    <select
+                      aria-label="对话模型"
+                      value={cfg.active}
+                      onChange={(e) => {
+                        const id = e.target.value
+                        void act(async () => {
+                          config(
+                            await call<Config>(
+                              'connection/' + id + '/activate',
+                              {},
+                            ),
+                          )
+                          window.dispatchEvent(new Event('alpha-profile'))
+                          await reload()
+                        })
+                      }}
+                    >
+                      {cfg.active === 'environment' && (
+                        <option value="environment" disabled>
+                          环境配置
+                        </option>
+                      )}
+                      {cfg.profiles.map((x) => (
+                        <option value={x.id} key={x.id}>
+                          {x.label} · {x.model} · {x.id.slice(-5)}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <button className="plain" onClick={() => nav(6)}>
+                    配置大模型
+                  </button>
+                </div>
+                <p className="muted">
+                  {enabled
+                    ? '将发送本轮问题、规则、引用内容及授权摘要，每轮最多 6 次请求。'
+                    : '当前由本机规则处理，不会发送给外部模型。'}
+                </p>
+              </>
+            )}
+            {panel === 'memory' && (
+              <>
+                <MemoryControl
+                  projectName={lib.project?.name}
+                  context={context}
+                  set={set}
+                  manage={() => remember('')}
+                />
+                {previous.length > 0 && (
+                  <label className="muted">
+                    <input
+                      type="checkbox"
+                      checked={carry}
+                      onChange={(e) => link(e.target.checked)}
+                    />
+                    衔接最近 4 轮内的同范围摘要
+                  </label>
+                )}
+              </>
+            )}
+            {panel === 'files' && (
+              <>
+                <p className="muted">
+                  从「{lib.project?.name}」引用到本对话，每轮发送前确认。最多 3
+                  份，共 12,000 字。
+                </p>
+                {lib.files.map((f) => (
+                  <label key={f.id}>
+                    <input
+                      type="checkbox"
+                      checked={lib.attached.includes(token(f))}
+                      disabled={
+                        lib.attached.length >= 3 &&
+                        !lib.attached.includes(token(f))
+                      }
+                      onChange={(e) =>
+                        lib.attach(
+                          e.target.checked
+                            ? [...lib.attached, token(f)]
+                            : lib.attached.filter((x) => x !== token(f)),
+                        )
+                      }
+                    />
+                    {f.name} · {f.text.length} 字
+                  </label>
+                ))}
+                <button
+                  onClick={() => {
+                    lib.inspect(lib.pid)
+                    nav(9)
+                  }}
+                >
+                  管理项目文件
+                </button>
+              </>
+            )}
+            {panel === 'tools' && (
+              <>
+                <p className="muted">
+                  {mode === 'research'
+                    ? multi
+                      ? '固定明确条件，对照三种解释，分别回测和复核成本。'
+                      : '预览后做临时回测，模糊词仍会触发多方案研究。'
+                    : mode === 'ask'
+                      ? '只查询与解释，不生成条件草稿。'
+                      : '起草和预览筛选条件，由你决定是否采用。'}
+                  {enabled
+                    ? '将向 ' +
+                      cfg?.model +
+                      ' 发送问题、规则、勾选偏好和相关摘要，最多 6 次调用。'
+                    : '本机使用规则和当前数据。'}
+                </p>
+                <div className="row">
+                  {[
+                    '检查行情覆盖',
+                    '预览候选数量',
+                    '查看训练条件',
+                    ...(version ? ['分析回测'] : []),
+                    ...(account ? ['检查模拟盘'] : []),
+                  ].map((x) => (
+                    <button
+                      key={x}
+                      disabled={locked || !ready}
+                      onClick={() => run(x)}
+                    >
+                      {x}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
+        )}
       </fieldset>
       {error && (
         <p className="warning" role="alert">
           {error}
         </p>
       )}
-      {latest && renderRun(latest, true)}
-    </dialog>
+      <div className="talkFoot">
+        {mode === 'research' ? (
+          <label>
+            <input
+              type="checkbox"
+              checked={multi}
+              onChange={(e) => setMulti(e.target.checked)}
+            />
+            多假设对照
+          </label>
+        ) : (
+          <span className="keyTips">Enter 发送 · Shift + Enter 换行</span>
+        )}
+        <span>
+          {enabled ? '发送至 ' + destination : '仅本机'}
+          {previous.length ? (carry ? ' · 衔接本对话' : ' · 不带历史') : ''}
+        </span>
+      </div>
+      {!latest && ready && tools}
+      {!latest && readyToSend && examples?.(run)}
+    </section>
   )
 }

@@ -9,13 +9,15 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
+from pydantic import Field
 
 from agent import llm
 from lens import assistant, team
 from lens.rules import Strategy, Strict
 
-from .lens import guard, key, store
-from .lens_research import Consult, memories, prepare
+from .lens import guard, key, put, store
+from .lens_projects import Thread, active, attachments
+from .lens_research import Consult, prepare, records
 
 router = APIRouter(prefix="/api/lens/sessions", dependencies=[Depends(guard)])
 _gate = threading.RLock()
@@ -25,6 +27,8 @@ MAX_CALLS = 6
 
 
 class Task(Consult):
+    project_id: str = ""
+    files: list[str] = Field(default_factory=list, max_length=3)
     mode: Literal["ask", "assist", "research"] = "assist"
     profile: str = ""
     carry: bool = True
@@ -87,6 +91,7 @@ def _view(row):
     return dict(
         **data,
         text=row["request"]["text"],
+        files=row.get("files", []),
         source=job["source"],
         asof=job["asof"],
         snapshot=job["snapshot"],
@@ -101,15 +106,21 @@ def _view(row):
     )
 
 
-def _authorized(req):
+def _authorized(req, db=None):
     try:
-        selected = [] if req.context.scope == "independent" else assistant.select_memory(req.context, memories())
+        if db is None:
+            with store() as conn:
+                return _authorized(req, conn)
+        selected = assistant.select_memory(req.context, records(db, "memory"))
+        files = attachments(db, req)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
     # A changed/deleted preference invalidates derived context, even with the same ID.
     material = [req.context.model_dump(), selected, req.job.source, req.job.asof, req.job.snapshot]
+    if req.project_id:
+        material.extend([req.project_id, files])
     stamp = hashlib.sha256(json.dumps(material, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
-    return selected, stamp
+    return selected, stamp, files
 
 
 def _connection(remote, expected):
@@ -117,7 +128,7 @@ def _connection(remote, expected):
         return dict(profile="local", model="本机规则")
     cfg = llm.get_llm_config()
     if not cfg["api_key"] or expected != cfg["profile"]:
-        raise HTTPException(409, "当前配置已变化或缺少密钥，请重新打开助手")
+        raise HTTPException(409, "当前配置已变化或缺少密钥，请重新打开对话")
     return cfg
 
 
@@ -152,7 +163,7 @@ class StopError(Exception):
     pass
 
 
-def _execute(row, req, selected, cfg, history, signal):
+def _execute(row, req, selected, cfg, history, signal, files):
     import time
 
     start = time.monotonic()
@@ -188,6 +199,8 @@ def _execute(row, req, selected, cfg, history, signal):
 
     try:
         context, tools = prepare(req)
+        if files:
+            context["references"] = files
         context.update(history=[_summary(r) for r in history], mode=req.mode)
         if req.training:
             context["training_draft"] = dict(
@@ -260,7 +273,7 @@ def _execute(row, req, selected, cfg, history, signal):
                 _workers.pop(row["id"], None)
 
 
-def _start(db, row, req, cfg, selected, history):
+def _start(db, row, req, cfg, selected, history, files):
     if len(_workers) >= 3:
         raise HTTPException(409, "已有三个运行中的任务，请等待或暂停其中一个")
     row.update(status="running", model=cfg["model"], profile=cfg["profile"], message="准备研究")
@@ -268,7 +281,7 @@ def _start(db, row, req, cfg, selected, history):
     db.commit()
     signal = {}
     _workers[row["id"]] = signal
-    worker = threading.Thread(target=_execute, args=(row, req, selected, cfg, history, signal), daemon=True)
+    worker = threading.Thread(target=_execute, args=(row, req, selected, cfg, history, signal, files), daemon=True)
     worker.start()
     return dict(id=row["id"])
 
@@ -282,18 +295,26 @@ def session(sid: str):
 @router.post("/{sid}/tasks")
 def launch(sid: str, req: Task):
     cfg = _connection(req.use_model, req.profile)
-    selected, stamp = _authorized(req)
     req.job.request = ""
     with _gate, store() as db:
         rows = _rows(db, sid)
         if any(x["status"] in BUSY | {"paused"} for x in rows):
             raise HTTPException(409, "请先完成或取消上一个任务")
+        if req.context.scope == "project" and not req.project_id:
+            raise HTTPException(422, "请在所属项目内使用项目记忆")
+        selected, stamp, files = _authorized(req, db)
+        meta = thread_info(db, sid)
+        if meta["archived"] or (rows and req.project_id != meta["project"]):
+            raise HTTPException(409, "对话已归档或所属项目已改变，请重新打开")
+        if not rows:
+            put(db, "thread", dict(meta, project=req.project_id))
         history = _history(rows, stamp, req.carry)
         if req.use_model and not req.transfer and any(x["profile"] != cfg["profile"] for x in history):
             raise HTTPException(409, "切换模型前请确认是否传递本会话摘要，或关闭上下文衔接")
         row = dict(
             id=key(),
             sid=sid,
+            files=[x["name"] for x in files],
             created=datetime.now().isoformat(timespec="seconds"),
             request=req.model_dump(mode="json"),
             checkpoint={},
@@ -306,7 +327,7 @@ def launch(sid: str, req: Task):
             turns=len(history),
             history=[x["id"] for x in history],
         )
-        return _start(db, row, req, cfg, selected, history)
+        return _start(db, row, req, cfg, selected, history, files)
 
 
 @router.post("/{sid}/tasks/{uid}/{action}")
@@ -326,11 +347,13 @@ def control(sid: str, uid: str, action: Literal["pause", "resume", "cancel"], bo
                 raise HTTPException(409, "请先确认将问题、摘要与步骤结果传给新配置")
             if row["calls"] >= MAX_CALLS:
                 raise HTTPException(409, "已达模型调用上限，请开启新任务")
-            db.commit()
-            selected, stamp = _authorized(req)
+            meta = thread_info(db, sid)
+            if meta["archived"] or req.project_id != meta["project"]:
+                raise HTTPException(409, "请恢复原项目与对话后继续")
+            selected, stamp, files = _authorized(req, db)
             if stamp != row["stamp"]:
                 raise HTTPException(409, "偏好已修改，请取消任务并重新发起")
-            return _start(db, row, req, cfg, selected, [x for x in rows if x["id"] in row["history"]])
+            return _start(db, row, req, cfg, selected, [x for x in rows if x["id"] in row["history"]], files)
         if action == "cancel" and status == "paused":
             row.update(status="cancelled", message="已取消")
         elif (action == "pause" and status == "running") or (action == "cancel" and status in ("running", "pausing")):
@@ -347,15 +370,38 @@ def clear(sid: str):
     with _gate, store() as db:
         if any(x["status"] in BUSY for x in _rows(db, sid)):
             raise HTTPException(409, "请先取消运行中的任务")
+        db.execute("DELETE FROM records WHERE kind='thread' AND id=?", ("thread-" + sid,))
         db.execute("DELETE FROM agent_runs WHERE sid=?", (sid,))
     return dict(ok=True)
 
 
+def thread_info(db, sid):
+    item = db.execute("SELECT body FROM records WHERE kind='thread' AND id=?", ("thread-" + sid,)).fetchone()
+    return json.loads(item[0]) if item else dict(id="thread-" + sid, **Thread().model_dump())
+
+
+@router.post("/{sid}/organize")
+def organize(sid: str, body: Thread):
+    with _gate, store() as db:
+        rows = _rows(db, sid)
+        if not rows:
+            raise HTTPException(404, "对话不存在")
+        if body.project:
+            active(db, body.project)
+        previous = thread_info(db, sid)
+        if rows[-1]["status"] in BUSY | {"paused"} and (body.archived or previous["project"] != body.project):
+            raise HTTPException(409, "请先完成或取消当前任务")
+        put(db, "thread", dict(body.model_dump(), id="thread-" + sid, title=body.title.strip()))
+    return dict(ok=True)
+
+
 @router.get("")
-def recent_sessions():
+def recent_sessions(q: str = ""):
     with _gate, store() as db:
         _setup(db)
-        ids = db.execute("SELECT sid FROM agent_runs GROUP BY sid ORDER BY max(rowid) DESC LIMIT 60").fetchall()
+        ids = db.execute("""
+            SELECT sid, min(rowid), max(rowid), count(*) FROM agent_runs
+            GROUP BY sid ORDER BY max(rowid) DESC""").fetchall()
         status = {
             "running": "执行中",
             "pausing": "正在暂停",
@@ -366,12 +412,30 @@ def recent_sessions():
             "cancelled": "已取消",
         }
         result = []
-        for (sid,) in ids:
-            rows = _rows(db, sid)
+        for sid, first, last, count in ids:
+            meta = thread_info(db, sid)
+            rows = [
+                json.loads(x[0])
+                for x in db.execute("SELECT body FROM agent_runs WHERE rowid IN (?,?) ORDER BY rowid", (first, last))
+            ]
+            if rows[-1]["status"] in BUSY and rows[-1]["id"] not in _workers:
+                rows = _rows(db, sid)
+            label = meta["title"] or rows[0]["request"]["text"][:40]
+            if (
+                q
+                and q.casefold() not in label.casefold()
+                and not any(
+                    q.casefold() in json.loads(r[0])["request"]["text"].casefold()
+                    for r in db.execute("SELECT body FROM agent_runs WHERE sid=?", (sid,))
+                )
+            ):
+                continue
             result.append(
                 dict(
                     sid=sid,
-                    label=rows[0]["request"]["text"][:40],
+                    label=label,
+                    count=count,
+                    **{k: v for k, v in meta.items() if k != "id"},
                     created=rows[-1]["created"],
                     status=status[rows[-1]["status"]],
                 )

@@ -144,7 +144,17 @@ def run(text, current, memories, use_model, context, tools, mode, state, tick, a
     coverage = step("data", data, [], lambda: data.inspect(desk))
     if full:
         step("market", market, ["data"], lambda: market.inspect(desk, coverage))
-    inputs = step("strategy", strategy, ["data"], lambda: strategy.design(text, current, ask if use_model else None))
+
+    def interpret(instruction, payload, schema):
+        return ask(
+            instruction,
+            dict(payload, references=context.get("references", []), preferences=[m["text"] for m in memories]),
+            schema,
+        )
+
+    inputs = step(
+        "strategy", strategy, ["data"], lambda: strategy.design(text, current, interpret if use_model else None)
+    )
     paths = inputs["paths"]
     spec = inputs["spec"]
     step("case", case, ["data", "strategy"], lambda: case.inspect(desk, current))
@@ -229,6 +239,7 @@ def run(text, current, memories, use_model, context, tools, mode, state, tick, a
                         market=stage.records["market"]["summary"],
                         preferences=[m["text"] for m in memories],
                         knowledge=docs,
+                        references=context.get("references", []),
                     ),
                     Challenge,
                 ).model_dump()
