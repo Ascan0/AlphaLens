@@ -391,6 +391,7 @@ async def get_update_status():
 from .routers import agent as _agent_router
 from .routers import data as _data_router
 from .routers import lens as _lens_router
+from .routers import lens_research as _research_lens_router
 from .routers import market as _market_router
 from .routers import ml as _ml_router
 from .routers import paper as _paper_router
@@ -398,6 +399,7 @@ from .routers import research as _research_router
 from .routers import screen as _screen_router
 
 app.include_router(_lens_router.router)
+app.include_router(_research_lens_router.router)
 app.include_router(_paper_router.router)
 app.include_router(_market_router.router)
 app.include_router(_screen_router.router)

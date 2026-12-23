@@ -171,7 +171,11 @@ def step(data, m, t, s, p, mode, base=False):
 def first_signal(m, end, s, p, days):
     start = max(22, end - days, max((m.point(c.day.isoformat()) + 1 for c in s.cases), default=0))
     start = max(start, max((r.days for r in s.rules if r.metric in ("return", "ma", "range", "draw")), default=0))
-    if s.rank == "model":
+    if s.experiment:
+        from .lab import first_valid
+
+        start = max(start, first_valid(m, s))
+    elif s.rank == "model":
         start = max(start, 120, 25 + 5 * p.interval)
     for key in {rule.metric for rule in s.rules} & {"pe", "cap", "roe", "turnover_rate", "rsi"}:
         if key not in m.data or not np.all(np.isfinite(m.data[key][start : end + 1 : p.interval]).any(axis=1)):

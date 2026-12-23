@@ -1,6 +1,7 @@
 export type Rule = { metric: string; op: string; value: number; days: number }
 export type Example = { day: string; code: string; like: boolean }
 export type Strategy = {
+  experiment?: string | null
   rules: Rule[]
   join: string
   rank: string

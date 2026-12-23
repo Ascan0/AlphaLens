@@ -5,7 +5,7 @@ import re
 from datetime import date
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from agent import llm
 
@@ -69,10 +69,14 @@ class Strategy(Strict):
     shape_weight: float = Field(default=0.55, ge=0, le=1)
     objective: Literal["median", "positive"] = "median"
     factors: bool = False
+    experiment: str | None = Field(default=None, pattern=r"^[a-f0-9]{12}$")
+    _artifact: dict | None = PrivateAttr(default=None)
     penalty: float = Field(default=0.5, ge=0, le=2)
 
     @model_validator(mode="after")
     def valid(self):
+        if self.experiment and (self.rank != "model" or self.cases):
+            raise ValueError("固定模型与案例请分别评估")
         if len({(c.code, c.day) for c in self.cases}) != len(self.cases):
             raise ValueError("同一时点的案例只能标注一次")
         return self

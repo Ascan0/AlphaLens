@@ -1,15 +1,17 @@
 """LLM 客户端: 调用任意 OpenAI 兼容端点 (chat completions)。
 
 不引入额外依赖(用标准库 urllib), 支持 DeepSeek / 火山引擎 / OpenAI 等任意
-OpenAI 兼容端点。配置读取顺序: 运行时设置 Tab → 项目根 .env → 环境变量。
-凭证一律放在本项目根 .env (已 gitignore), 不跨项目读取。
+OpenAI 兼容端点。配置优先级为本机设置、进程环境变量、项目根 .env。
+界面保存的配置位于本地 data 目录，不跨项目读取。
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import tempfile
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -59,7 +61,9 @@ def _load_override() -> dict[str, str]:
 
 def _save_override(cfg: dict[str, str]) -> None:
     _OVERRIDE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    _OVERRIDE_FILE.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+    with tempfile.NamedTemporaryFile("w", dir=_OVERRIDE_FILE.parent, delete=False, encoding="utf-8") as tmp:
+        json.dump(cfg, tmp, ensure_ascii=False)
+    os.replace(tmp.name, _OVERRIDE_FILE)
 
 
 def save_override(cfg: dict[str, str]) -> None:
@@ -78,7 +82,7 @@ def clear_override() -> None:
 
 
 def get_llm_config() -> dict[str, str]:
-    """LLM 配置 (运行时覆盖 > 项目根 .env > 环境变量)。"""
+    """LLM 配置 (运行时覆盖 > 环境变量 > 项目根 .env)。"""
     env = _parse_env(_SA_ROOT / ".env")
     cfg = {
         "base_url": env.get("LLM_BASE_URL", "https://api.openai.com/v1").rstrip("/"),
@@ -107,6 +111,11 @@ def require_llm_config() -> dict[str, str]:
     return cfg
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
 def _post(url: str, payload: dict, api_key: str, timeout: float = 90.0) -> dict:
     req = urllib.request.Request(
         url,
@@ -118,12 +127,10 @@ def _post(url: str, payload: dict, api_key: str, timeout: float = 90.0) -> dict:
         method="POST",
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with urllib.request.build_opener(_NoRedirect()).open(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
-        body = e.read().decode("utf-8", "replace")
-        logger.error("LLM HTTP %s: %s", e.code, body[:500])
-        raise RuntimeError(f"LLM 服务返回错误 {e.code}: {body[:200]}") from e
+        raise RuntimeError(f"LLM 服务返回错误 HTTP {e.code}") from e
 
 
 def chat_raw(
@@ -140,7 +147,7 @@ def chat_raw(
     try:
         return data["choices"][0]["message"]["content"] or ""
     except (KeyError, IndexError, TypeError) as e:  # pragma: no cover
-        raise RuntimeError(f"LLM 响应异常: {data}") from e
+        raise RuntimeError("LLM 响应格式错误") from e
 
 
 _JSON_BLOCK_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.S)

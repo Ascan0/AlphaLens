@@ -87,6 +87,8 @@ async def agent_settings_save(req: LLMSettingsRequest):
             "api_key": (req.api_key or "").strip() or base["api_key"],
             "model": (req.model or "").strip() or base["model"],
         }
+        if merged["base_url"].rstrip("/") != base["base_url"] and not (req.api_key or "").strip():
+            return JSONResponse(content={"success": False, "message": "切换地址请重新输入密钥"})
         if not merged["api_key"]:
             return JSONResponse(content={"success": False, "message": "API Key 不能为空"})
         agent_llm.save_override(merged)

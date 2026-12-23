@@ -229,7 +229,12 @@ def rank(m, t, s, plan, baseline=False, evidence=None):
             raise ValueError("请分开比较案例排序和模型排序")
         score = match(m, t, s, evidence=evidence)
     elif not baseline and s.rank == "model":
-        score, trained = predict(m, t, s, plan, evidence)
+        if s.experiment:
+            from .lab import frozen
+
+            score, trained = frozen(m, t, s, plan)
+        else:
+            score, trained = predict(m, t, s, plan, evidence)
     else:
         metric = "volume" if s.rank == "model" else s.rank
         score = feature(m, t, metric) * (-1 if metric == "vol" else 1)
@@ -307,10 +312,12 @@ def scan(m, t, s, plan):
     )
 
 
-def select(frame, strategy, plan):
+def select(frame, strategy, plan, artifact=None):
     """Public entry point used by exported Python strategies."""
     from .market import Market
     from .rules import TradePlan
 
-    market = Market(frame, "local")
-    return scan(market, len(market.dates) - 1, Strategy.model_validate(strategy), TradePlan.model_validate(plan))
+    market = Market(frame, artifact["source"] if artifact else "local")
+    strategy = Strategy.model_validate(strategy)
+    strategy._artifact = artifact
+    return scan(market, len(market.dates) - 1, strategy, TradePlan.model_validate(plan))

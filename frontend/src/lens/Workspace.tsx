@@ -1,3 +1,12 @@
+import {
+  Assistant,
+  MemoryControl,
+  freshContext,
+  Reading,
+  Connection,
+} from './Intelligence'
+import { Laboratory, Registry, Experiment } from './Laboratory'
+import './intelligence.css'
 import { Sources, labels } from './Sources'
 import { useEffect, useState } from 'react'
 import {
@@ -20,6 +29,8 @@ import './lens.css'
 import { explain } from './phrasing'
 import { CaseChart, Forward, VersionSwitch } from './Research'
 import {
+  FlaskConical,
+  BrainCircuit,
   ArrowRight,
   ArrowUpRight,
   Bookmark,
@@ -162,6 +173,21 @@ function Spark({ q }: { q: Quote }) {
   )
 }
 export function Workspace({ open }: { open: (s: string) => void }) {
+  const [context, setContext] = useState(freshContext)
+  const [assistant, desk] = useState(false)
+  const [suggestion, suggest] = useState('')
+  const [registry, setRegistry] = useState<Registry>({
+    items: [],
+    names: [],
+    formulas: [],
+  })
+  const [selected, setSelected] = useState('')
+  const [returnTab, back] = useState(-1)
+  const refreshLab = async () => {
+    const r = await call<Registry>('experiments')
+    setRegistry(r)
+    return r
+  }
   const [source, sourceSet] = useState('demo'),
     [ds, setDs] = useState<Dataset>(empty)
   const [lib, setLib] = useState<Library>(init),
@@ -221,6 +247,9 @@ export function Workspace({ open }: { open: (s: string) => void }) {
   const [replan, editPlan] = useState<{ plan: Plan; days: number }>()
   const [checking, preview] = useState<number>()
   function show(n: number) {
+    if (n === 8 && tab !== 8) back(tab)
+    if (n === 7 && tab !== 7) setSelected(s.experiment || '')
+
     if (n !== 2) editPlan(undefined)
     setTab(n)
     if (n >= 0 && n <= 3) setStage(n)
@@ -250,6 +279,8 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     toast('已保存在此浏览器的「我的策略」中')
   }
   async function loadDraft(v: Draft) {
+    setContext(freshContext())
+    suggest('')
     await loadData(v.source)
     resetResult()
     setS(v.s)
@@ -420,6 +451,8 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     change({ rules: s.rules.map((r, j) => (j === i ? { ...r, ...q } : r)) })
   }
   function clear() {
+    setContext(freshContext())
+    suggest('')
     setS({ ...preset, rules: [] })
     setP(defaults)
     setPast([])
@@ -439,6 +472,8 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     dateSet(last(ds.dates))
   }
   async function restore(v: Version) {
+    setContext(freshContext())
+    suggest('')
     await loadData(v.source)
     const r = await call<{ result: Scan; report?: Report }>('run/' + v.id)
     resetResult()
@@ -528,18 +563,25 @@ export function Workspace({ open }: { open: (s: string) => void }) {
       input('')
       return
     }
-    const res = await call<{
-      rules: Rule[]
-      notes: string[]
-      unresolved: string[]
-      join: string
-    }>('interpret', {
+    const answer = await call<Reading>('assistant', {
+      job: {
+        ...job,
+        request: '',
+        name: job.name || '策略草稿',
+        strategy: modify ? s : { ...s, rules: [] },
+      },
       text,
-      current: modify ? s : { ...s, rules: [] },
-      use_model: llm,
+      context,
+      use_model: lib.model && llm,
+      draft_only: true,
     })
+    applyReading(answer, text)
+  }
+  function applyReading(answer: Reading, text: string) {
+    const res = answer.proposal!
     window.scrollTo(0, 0)
-    tell(res.notes)
+    suggest(answer.suggested_rank || '')
+    tell([...res.notes, '本次使用 ' + answer.used.length + ' 条授权记忆'])
     const unresolved = modify
       ? unknown.filter((x) => !(x.includes('启动') && text.includes('放量')))
       : []
@@ -634,11 +676,27 @@ export function Workspace({ open }: { open: (s: string) => void }) {
         { code, day, like },
       ],
       rank: s.rank === 'model' ? 'volume' : s.rank,
+      experiment: null,
     })
   }
-  function exportPy(v: Version) {
+  async function exportPy(v: Version) {
+    let artifact
+    if (v.strategy.experiment) {
+      try {
+        artifact = (await refreshLab()).items.find(
+          (i) => i.id === v.strategy.experiment,
+        )?.result?.artifact
+      } catch {
+        fail('读取固定模型失败')
+        return
+      }
+      if (!artifact) {
+        fail('缺少模型参数，导出已停止')
+        return
+      }
+    }
     const cfg = JSON.stringify(
-      JSON.stringify({ strategy: v.strategy, plan: v.plan }),
+      JSON.stringify({ strategy: v.strategy, plan: v.plan, artifact }),
     )
     download(
       '"""在 AlphaLens 根目录运行 .venv/bin/python strategy.py quotes.csv"""\nimport json,sys\nimport pandas as pd\nfrom src.lens.engine import select\nconfig=json.loads(' +
@@ -659,6 +717,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
   const working = tab >= 0 && tab <= 3
   const shortcuts = [
     { n: -1, icon: Plus, label: '新建选股' },
+    { n: 7, icon: FlaskConical, label: '机器学习' },
     { n: 4, icon: FolderOpen, label: '我的策略' },
     { n: 5, icon: Star, label: '自选股' },
     { n: 3, icon: Wallet, label: '模拟盘' },
@@ -668,8 +727,46 @@ export function Workspace({ open }: { open: (s: string) => void }) {
   const start = (q: string, caption?: string) => {
     void lock('正在理解你的想法', () => propose(q, caption))
   }
+  function manageMemory() {
+    show(8)
+  }
+  function applyExperiment(item: Experiment) {
+    const j = item.job
+    if (
+      !item.result ||
+      j.source !== source ||
+      when < item.result.artifact.valid_from
+    ) {
+      fail('请切换到实验市场，并选择验证期之后的观察日。')
+      window.scrollTo(0, 0)
+      return
+    }
+    if (!saved && (s.rules.length || s.cases.length || text)) saveDraft()
+    clear()
+    title(j.name.slice(0, 44) + ' · 模型')
+    dateSet(when)
+    setS({ ...j.strategy, experiment: item.id, rank: 'model', cases: [] })
+    setP(j.plan)
+    period(j.history)
+    fork(j.parent ?? undefined)
+    edit(true)
+    saveLog(['使用固定模型 ' + item.id + ' · ' + j.name])
+    show(0)
+    toast(
+      '已载入训练时的条件与交易计划，请核对后选股。' +
+        (j.snapshot !== ds.snapshot ? '当前行情与训练快照不同。' : ''),
+    )
+  }
   const composer = (
     <div className={'composer' + (home ? '' : ' compact')}>
+      <MemoryControl
+        context={context}
+        set={(c) => {
+          setContext(c)
+          suggest('')
+        }}
+        manage={manageMemory}
+      />
       <textarea
         aria-label="选股想法"
         value={text}
@@ -759,7 +856,12 @@ export function Workspace({ open }: { open: (s: string) => void }) {
       await reload()
       persist('source', src)
       if (src !== source) {
-        setS({ ...s, cases: [] })
+        setS({
+          ...s,
+          cases: [],
+          experiment: null,
+          rank: s.experiment ? 'volume' : s.rank,
+        })
         setPast([])
         fork(undefined)
       }
@@ -807,6 +909,28 @@ export function Workspace({ open }: { open: (s: string) => void }) {
   )
   return (
     <div className="lens" aria-busy={!!busy}>
+      {assistant && (
+        <Assistant
+          job={{ ...job, name: job.name || '策略草稿', request: '' }}
+          version={saved?.id}
+          account={tab === 3 ? d?.id : undefined}
+          modelRef={
+            tab === 7 ? selected || undefined : (s.experiment ?? undefined)
+          }
+          fields={fields}
+          context={context}
+          set={(c) => {
+            setContext(c)
+            suggest('')
+          }}
+          configured={lib.model}
+          remote={llm}
+          toggle={useLLM}
+          close={() => desk(false)}
+          go={show}
+          apply={applyReading}
+        />
+      )}
       <div className="rail">
         <button className="brand" onClick={newIdea}>
           <Mark />
@@ -828,12 +952,13 @@ export function Workspace({ open }: { open: (s: string) => void }) {
             </button>
           ))}
         </div>
-        {(s.rules.length > 0 || !!s.cases.length) && !working && (
-          <button className="resume" onClick={() => show(saved ? stage : 0)}>
-            <History />
-            继续研究
-          </button>
-        )}
+        {(s.rules.length > 0 || !!s.cases.length || s.experiment) &&
+          !working && (
+            <button className="resume" onClick={() => show(saved ? stage : 0)}>
+              <History />
+              继续研究
+            </button>
+          )}
         <div className="recent">
           <div className="caption">最近使用</div>
           {draft && (
@@ -856,6 +981,10 @@ export function Workspace({ open }: { open: (s: string) => void }) {
           {!lib.versions.length && !draft && <p>确认过的策略会出现在这里</p>}
         </div>
         <div className="utilities">
+          <button onClick={manageMemory}>
+            <BrainCircuit />
+            记忆管理
+          </button>
           <button onClick={() => show(6)}>
             <Settings2 />
             数据与模型
@@ -881,12 +1010,24 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                 ? '我的策略'
                 : tab === 5
                   ? '自选股'
-                  : tab === 6
-                    ? '数据与模型'
-                    : tabs[tab]}
+                  : tab === 7
+                    ? '机器学习'
+                    : tab === 8
+                      ? '记忆管理'
+                      : tab === 6
+                        ? '数据与模型'
+                        : tabs[tab]}
           </span>
           <div className="row">
             <span className="mock">模拟交易</span>
+            <button
+              className="askAgent"
+              disabled={!!busy}
+              onClick={() => desk(true)}
+            >
+              <Sparkles />
+              助手
+            </button>
             <button className="feed" onClick={() => show(6)}>
               <Database />
               {labels[source]}
@@ -929,7 +1070,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
               </p>
               <p>
                 {llm
-                  ? '已启用模型，解析时会发送描述与筛选条件。'
+                  ? '已启用模型，解析时会发送描述、筛选条件和勾选的偏好。'
                   : '目前用本地规则理解简短中文，多个条件请用逗号分开。'}
               </p>
               <button onClick={() => show(6)}>数据与模型</button>{' '}
@@ -1074,6 +1215,32 @@ export function Workspace({ open }: { open: (s: string) => void }) {
               ))}
             </section>
           )}
+          {tab === 7 && (
+            <Laboratory
+              job={job}
+              version={saved?.id}
+              days={ds.dates.indexOf(when) + 1}
+              registry={registry}
+              refresh={refreshLab}
+              selected={selected}
+              select={setSelected}
+              apply={applyExperiment}
+              configure={() => show(6)}
+            />
+          )}
+          {tab === 8 && (
+            <>
+              <button onClick={() => show(returnTab)}>← 返回当前任务</button>
+              <MemoryControl
+                full
+                context={context}
+                set={(x) => {
+                  setContext(x)
+                  suggest('')
+                }}
+              />
+            </>
+          )}
           {tab === 6 && (
             <section className="box">
               <h2>行情与观察时间</h2>
@@ -1096,22 +1263,19 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                   docs/AlphaLens.md。行情须包含完整的开高低收、成交量、日期和股票代码。
                 </p>
               </details>
-              <h2>语言模型</h2>
-              <p>
-                {lib.model
-                  ? '已有模型配置。可在输入框选择使用大模型，发送描述和规则。'
-                  : '当前使用本地规则，可识别示例中的短语。配置大模型后可选择发送描述和筛选条件。'}
-              </p>
+              <Connection reload={reload} />
               <div className="row">
-                <button onClick={() => open('settings')}>
-                  模型设置 <ArrowUpRight />
-                </button>
+                <button onClick={manageMemory}>记忆管理</button>
                 <button onClick={() => open('agent')}>分析工具</button>
                 <button
                   className="primary"
                   onClick={() =>
                     show(
-                      saved ? stage : s.rules.length || s.cases.length ? 0 : -1,
+                      saved
+                        ? stage
+                        : s.rules.length || s.cases.length || s.experiment
+                          ? 0
+                          : -1,
                     )
                   }
                 >
@@ -1155,6 +1319,24 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                 </>
               )}
               <main className="box">
+                {s.experiment && tab !== 3 && (
+                  <div className="note spread">
+                    <span>
+                      固定模型 {s.experiment} · {p.interval} 日 ·
+                      回测仅使用验证期及以后数据
+                    </span>
+                    <button onClick={() => show(7)}>查看实验</button>
+                    {tab === 0 && (
+                      <button
+                        onClick={() =>
+                          change({ experiment: null, rank: 'volume' })
+                        }
+                      >
+                        移除模型
+                      </button>
+                    )}
+                  </div>
+                )}
                 {tab === 0 &&
                   s.cases.length > 0 &&
                   !s.cases.some((c) => c.like) && (
@@ -1164,6 +1346,24 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                   )}
                 {tab === 0 && (
                   <>
+                    {suggestion &&
+                      !s.experiment &&
+                      !s.cases.length &&
+                      context.scope !== 'independent' && (
+                        <div className="note spread">
+                          记忆建议 ·{' '}
+                          {rankLabels[suggestion as keyof typeof rankLabels]}
+                          <button
+                            onClick={() => {
+                              change({ rank: suggestion })
+                              suggest('')
+                            }}
+                          >
+                            采用排序
+                          </button>
+                          <button onClick={() => suggest('')}>忽略</button>
+                        </div>
+                      )}
                     {log.length > 0 && (
                       <details className="origin">
                         <summary>
@@ -1525,11 +1725,14 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                           排序方式
                           <select
                             value={s.rank}
+                            disabled={!!s.experiment}
                             onChange={(e) => change({ rank: e.target.value })}
                           >
                             {Object.entries(rankLabels).map(([k, v]) => (
                               <option key={k} value={k}>
-                                {v}
+                                {k === 'model' && s.experiment
+                                  ? '固定实验模型'
+                                  : v}
                               </option>
                             ))}
                           </select>
@@ -1543,7 +1746,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                           />
                         </label>
                       </div>
-                      {s.rank === 'model' && (
+                      {s.rank === 'model' && !s.experiment && (
                         <div className="note">
                           <h3>训练前确认预测目标</h3>
                           <p>
@@ -1664,20 +1867,28 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                           )}
                         </div>
                         <p>
-                          收盘计算等权目标，次日开盘按 100
-                          股取整交易。限价优先采用行情字段，否则按上游板块规则近似。未成交不补单。
+                          收盘计算等权目标，次日开盘
+                          {source === 'hk'
+                            ? '按最新每手股数取整。'
+                            : '按 100 股取整，限价优先使用行情字段。'}
+                          未成交不补单。
                         </p>
                       </details>
                     </details>
                     <details>
-                      <summary>我的默认偏好</summary>
+                      <summary>本地条件模板</summary>
                       <p className="muted">
                         仅在本浏览器保存筛选条件与排序权重。不会记住资金、账户或案例；载入前可撤销编辑。
                       </p>
                       <div className="row">
                         <button
                           onClick={() => {
-                            const next = JSON.stringify({ ...s, cases: [] })
+                            const next = JSON.stringify({
+                              ...s,
+                              cases: [],
+                              experiment: null,
+                              rank: s.experiment ? 'volume' : s.rank,
+                            })
                             localStorage.setItem('lens-pref', next)
                             remember(next)
                             tell(['当前条件已记住'])
@@ -1708,7 +1919,9 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                       <button
                         disabled={
                           !!unknown.length ||
-                          (!s.rules.length && !s.cases.length)
+                          (!s.rules.length &&
+                            !s.cases.length &&
+                            s.rank !== 'model')
                         }
                         onClick={() =>
                           lock('预览', async () =>
@@ -1779,7 +1992,9 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                         ? '案例相似度'
                         : scan.trained
                           ? '模型排序 · 训练样本 ' + scan.trained
-                          : rankLabels[s.rank as keyof typeof rankLabels]}
+                          : s.experiment
+                            ? '固定模型排序'
+                            : rankLabels[s.rank as keyof typeof rankLabels]}
                       ，分数不代表上涨概率。点击股票查看依据。版本快照{' '}
                       {saved.snapshot}
                     </p>
@@ -1800,6 +2015,15 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                         导出全部命中
                       </button>
                     </div>
+                    <button
+                      onClick={() => {
+                        show(7)
+                        setSelected('')
+                      }}
+                    >
+                      <FlaskConical />
+                      用当前条件训练模型
+                    </button>
                     {scan.model && (
                       <details>
                         <summary>
@@ -2264,7 +2488,9 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                           >
                             {Object.entries(modes).map(([k, v]) => (
                               <option key={k} value={k}>
-                                {v}
+                                {k === 'model' && s.experiment
+                                  ? '固定实验模型'
+                                  : v}
                               </option>
                             ))}
                           </select>

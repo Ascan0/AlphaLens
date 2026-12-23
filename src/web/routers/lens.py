@@ -138,6 +138,15 @@ class Job(Strict):
     request: str = Field(default="", max_length=5000)
 
 
+def bind_model(db, strategy):
+    if strategy.experiment:
+        item = one(db, "experiment", strategy.experiment)
+        if item["state"] != "done":
+            raise ValueError("实验尚未完成")
+        strategy._artifact = item["result"]["artifact"]
+    return strategy
+
+
 def checked(job):
     m = panel(job.source)
     if job.snapshot != m.sid:
@@ -146,6 +155,19 @@ def checked(job):
         raise HTTPException(422, "请统一持仓数量与选股数量")
     if job.asof not in m.dates[: latest(m) + 1]:
         raise HTTPException(422, "无效观察日")
+    if job.strategy.experiment:
+        with store() as db:
+            try:
+                bind_model(db, job.strategy)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+        artifact = job.strategy._artifact
+        if (
+            artifact["source"] != job.source
+            or artifact["interval"] != job.plan.interval
+            or job.asof < artifact["valid_from"]
+        ):
+            raise HTTPException(422, "所选市场、观察日或调仓周期与固定模型不匹配")
     return m, m.point(job.asof)
 
 
@@ -397,7 +419,7 @@ def act(r: Action):
                 new = one(db, "version", d["next_version"])
             for o in d["pending"]:
                 o.setdefault("version", d["version"])
-            mutate(d, r, m, plan, Strategy.model_validate((new or v)["strategy"]))
+            mutate(d, r, m, plan, bind_model(db, Strategy.model_validate((new or v)["strategy"])))
             if d["state"] != "active":
                 d.pop("next_version", None)
             if new and d["last_signal"] == d["date"] and d["state"] == "active":
@@ -525,7 +547,7 @@ def switch(req: Switch):
             if new["asof"] > d["date"] or (d["source"] != "demo" and t != latest(m)):
                 raise ValueError("请同步到策略观察日之后再切换")
             plan = TradePlan.model_validate(new["plan"])
-            targets = Ledger(d).targets(m, t, Strategy.model_validate(new["strategy"]), plan)
+            targets = Ledger(d).targets(m, t, bind_model(db, Strategy.model_validate(new["strategy"])), plan)
             left = plan.interval - (t - m.point(d["last_signal"]))
         except (KeyError, ValueError) as e:
             raise HTTPException(422, str(e)) from e
