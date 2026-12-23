@@ -379,3 +379,151 @@
     padding: 5px 7px;
   }
 }
+
+.lens .studyBoard {
+  color: #1c3151;
+  text-align: left;
+  background: #fff;
+  border: 1px solid #d8e3f4;
+  border-radius: 18px;
+  padding: 20px;
+  margin: 18px auto;
+  max-width: 880px;
+  min-width: 0;
+  line-height: 1.6;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.lens .agentSide .studyBoard {
+  padding: 0;
+  border: none;
+}
+.lens .studyBoard p {
+  font-size: 14px;
+  margin: 9px 0;
+}
+.lens .studyTitle,
+.lens .studyPills {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.lens .studyTitle {
+  color: #204c96;
+  font-size: 17px;
+}
+.lens .studyTitle span {
+  margin-left: auto;
+  font-size: 12px;
+  color: #5d7192;
+}
+.lens .studyPills span,
+.lens .studyBoard .held {
+  background: #f1f6fd;
+  color: #305684;
+  padding: 5px 9px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+.lens .studyBoard .held {
+  margin: 12px 0;
+  background: #eff9f6;
+  color: #205e52;
+}
+.lens .studyMatrix {
+  display: grid;
+  margin: 12px 0;
+  gap: 1px;
+  align-items: stretch;
+  font-variant-numeric: tabular-nums;
+}
+.lens .studyMatrix button,
+.lens .studyMatrix span {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  text-align: center;
+  padding: 8px 1px;
+  border: 0;
+  font-size: 13px;
+  white-space: normal;
+  min-width: 0;
+  color: #294467;
+  border-bottom: 1px solid #edf1f8;
+}
+.lens .studyMatrix button b {
+  color: inherit;
+  font-size: 16px;
+  display: block;
+}
+.lens .studyMatrix button {
+  background: #f1f5fc;
+  border-radius: 10px 10px 0 0;
+}
+.lens .studyMatrix button[aria-pressed='true'] {
+  background: #2a5cca;
+  color: white;
+}
+.lens .studyMatrix span.selectedCol {
+  background: #eff5ff;
+  color: #1b4ba6;
+  font-weight: 600;
+}
+.lens .studyBoard small,
+.lens .studyDocs small {
+  color: #607493;
+  font-size: 12px;
+}
+.lens .studyDetail,
+.lens .studyReview {
+  background: #f6f9fe;
+  padding: 14px;
+  margin: 12px 0;
+  border-radius: 13px;
+}
+.lens .studyReview {
+  background: #f0f8f6;
+}
+.lens .studyDetail .row {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 12px 0 0;
+}
+.lens .studyDocs summary,
+.lens .studyTrail summary,
+.lens .studyBoard summary {
+  color: #2f578b;
+  font-size: 13px;
+  cursor: pointer;
+  margin: 12px 0;
+}
+.lens .studyDocs summary svg {
+  display: inline;
+  vertical-align: middle;
+}
+.lens .studyDocs div {
+  border-left: 2px solid #d5e3fb;
+  padding-left: 12px;
+  margin: 10px 0;
+}
+.lens .studyDocs a {
+  color: #2459b8;
+}
+.lens .agentSide .multiCheck {
+  margin: 12px 0;
+}
+@media (max-width: 520px) {
+  .lens .studyBoard {
+    padding: 12px;
+  }
+  .lens .studyMatrix button,
+  .lens .studyMatrix span {
+    font-size: 11px;
+  }
+  .lens .studyDetail .row button {
+    padding: 7px;
+    font-size: 12px;
+  }
+}

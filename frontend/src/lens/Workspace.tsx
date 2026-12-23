@@ -1,3 +1,4 @@
+import { StudyView, Option, adoption } from './Study'
 import {
   Assistant,
   MemoryControl,
@@ -176,6 +177,9 @@ function Spark({ q }: { q: Quote }) {
 export function Workspace({ open }: { open: (s: string) => void }) {
   const [context, setContext] = useState(freshContext)
   const [hint, setHint] = useState<LabHint>()
+  const [paths, alternatives] = useState<{ a: Reading; text: string }>()
+  const [seed, setSeed] = useState<string>()
+  const [labSeed, setLabSeed] = useState<{ name: string; columns: number[] }>()
   const [assistant, desk] = useState(false)
   const [suggestion, suggest] = useState('')
   const [registry, setRegistry] = useState<Registry>({
@@ -249,6 +253,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
   const [replan, editPlan] = useState<{ plan: Plan; days: number }>()
   const [checking, preview] = useState<number>()
   function show(n: number) {
+    if (n !== 7) setLabSeed(undefined)
     if (n === 8 && tab !== 8) back(tab)
     if (n === 7 && tab !== 7) setSelected(s.experiment || '')
 
@@ -422,6 +427,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
       sessionStorage.setItem('alpha-step', [saved.id, tab, account].join('/'))
   }, [saved, tab, account])
   function resetResult() {
+    alternatives(undefined)
     sessionStorage.removeItem('alpha-step')
     search('')
     editPlan(undefined)
@@ -578,7 +584,36 @@ export function Workspace({ open }: { open: (s: string) => void }) {
       use_model: lib.model && llm,
       draft_only: true,
     })
+    if (answer.study) {
+      alternatives({ a: answer, text })
+      input(text)
+      if (!home && tab !== 0) show(0)
+      return
+    }
+    alternatives(undefined)
     applyReading(answer, text)
+  }
+  function chooseStudy(
+    a: Reading,
+    path: Option,
+    question: string,
+    train: boolean,
+  ) {
+    if (path.issues.length || !a.study) return
+    const accepted = adoption(a, path)
+    applyReading(
+      { ...accepted, suggested_rank: undefined },
+      question + ' · 方案 ' + path.id + ' ' + path.name,
+    )
+    title('方案 ' + path.id + ' · ' + path.name)
+    if (train) {
+      show(7)
+      setSelected('')
+      setLabSeed({
+        name: '方案 ' + path.id + ' · ' + path.name,
+        columns: path.columns?.length ? path.columns : a.study.columns,
+      })
+    }
   }
   function applyReading(answer: Reading, text: string) {
     const res = answer.proposal!
@@ -765,97 +800,117 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     )
   }
   const composer = (
-    <div className={'composer' + (home ? '' : ' compact')}>
-      <MemoryControl
-        context={context}
-        set={(c) => {
-          setContext(c)
-          suggest('')
-        }}
-        manage={manageMemory}
-      />
-      <textarea
-        aria-label="选股想法"
-        value={text}
-        onChange={(e) => input(e.target.value)}
-        onKeyDown={(e) => {
-          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && text.trim())
-            start(text)
-        }}
-        placeholder={
-          home
-            ? '例如，找横盘很久、最近开始放量，但还没突破的股票…'
-            : '告诉我想调整的地方，例如，只把横盘窗口改为 90 日'
-        }
-      />
-      <div className="spread">
-        <div className="row">
-          {home ? (
-            <>
-              <button
-                className="tool"
-                onClick={() => {
-                  casesOpen(true)
-                  title('相似走势')
-                  edit(true)
-                  show(0)
-                }}
-              >
-                <ChartCandlestick />
-                找相似走势
-              </button>
-              <button
-                className="tool"
-                onClick={() => {
-                  change({
-                    rules: [{ metric: 'return', days: 10, op: '<', value: 10 }],
-                  })
-                  edit(true)
-                }}
-              >
-                <ListFilter />
-                手动选条件
-              </button>
-            </>
-          ) : (
-            <label>
-              <input
-                type="checkbox"
-                checked={modify}
-                onChange={(e) => edit(e.target.checked)}
-              />{' '}
-              保留原条件
-            </label>
-          )}
-          {lib.model && (
-            <label>
-              <input
-                type="checkbox"
-                checked={llm}
-                onChange={(e) => useLLM(e.target.checked)}
-              />{' '}
-              使用大模型
-            </label>
-          )}
-        </div>
-        <button
-          className="primary"
-          disabled={!!busy}
-          onClick={() =>
-            text.trim()
-              ? start(text)
-              : home
-                ? start(idea, ideas[0][0])
-                : document
-                    .querySelector<HTMLTextAreaElement>('.composer textarea')
-                    ?.focus()
+    <>
+      <div className={'composer' + (home ? '' : ' compact')}>
+        <MemoryControl
+          context={context}
+          set={(c) => {
+            setContext(c)
+            alternatives(undefined)
+            suggest('')
+          }}
+          manage={manageMemory}
+        />
+        <textarea
+          aria-label="选股想法"
+          disabled={!ds.snapshot}
+          value={text}
+          onChange={(e) => {
+            alternatives(undefined)
+            input(e.target.value)
+          }}
+          onKeyDown={(e) => {
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && text.trim())
+              start(text)
+          }}
+          placeholder={
+            home
+              ? '例如，找横盘很久、最近开始放量，但还没突破的股票…'
+              : '告诉我想调整的地方，例如，只把横盘窗口改为 90 日'
           }
-        >
-          {home ? (text.trim() ? '生成条件' : '试用示例') : '更新条件'}{' '}
-          <ArrowRight />
-        </button>
+        />
+        <div className="spread">
+          <div className="row">
+            {home ? (
+              <>
+                <button
+                  className="tool"
+                  onClick={() => {
+                    casesOpen(true)
+                    title('相似走势')
+                    edit(true)
+                    show(0)
+                  }}
+                >
+                  <ChartCandlestick />
+                  找相似走势
+                </button>
+                <button
+                  className="tool"
+                  onClick={() => {
+                    change({
+                      rules: [
+                        { metric: 'return', days: 10, op: '<', value: 10 },
+                      ],
+                    })
+                    edit(true)
+                  }}
+                >
+                  <ListFilter />
+                  手动选条件
+                </button>
+              </>
+            ) : (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={modify}
+                  onChange={(e) => edit(e.target.checked)}
+                />{' '}
+                保留原条件
+              </label>
+            )}
+            {lib.model && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={llm}
+                  onChange={(e) => useLLM(e.target.checked)}
+                />{' '}
+                使用大模型
+              </label>
+            )}
+          </div>
+          <button
+            className="primary"
+            disabled={!!busy}
+            onClick={() =>
+              text.trim()
+                ? start(text)
+                : home
+                  ? start(idea, ideas[0][0])
+                  : document
+                      .querySelector<HTMLTextAreaElement>('.composer textarea')
+                      ?.focus()
+            }
+          >
+            {home ? (text.trim() ? '生成条件' : '试用示例') : '更新条件'}{' '}
+            <ArrowRight />
+          </button>
+        </div>
       </div>
-    </div>
+      {paths?.a.study && (
+        <StudyView
+          data={paths.a.study}
+          fields={fields}
+          choose={(o, train) => chooseStudy(paths.a, o, paths.text, train)}
+          research={() => {
+            setSeed(paths.text)
+            desk(true)
+          }}
+        />
+      )}
+    </>
   )
   const switchMarket = (src: string) =>
     void lock('切换行情', async () => {
@@ -918,6 +973,8 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     <div className="lens" aria-busy={!!busy}>
       {assistant && (
         <Assistant
+          seed={seed}
+          chooseStudy={chooseStudy}
           training={tab === 7 ? hint : undefined}
           reload={reload}
           job={{ ...job, name: job.name || '策略草稿', request: '' }}
@@ -939,7 +996,10 @@ export function Workspace({ open }: { open: (s: string) => void }) {
           configured={lib.model}
           remote={llm}
           toggle={useLLM}
-          close={() => desk(false)}
+          close={() => {
+            setSeed(undefined)
+            desk(false)
+          }}
           go={show}
           apply={applyReading}
         />
@@ -1230,6 +1290,8 @@ export function Workspace({ open }: { open: (s: string) => void }) {
           )}
           {tab === 7 && (
             <Laboratory
+              key={labSeed?.name}
+              seed={labSeed}
               onHint={setHint}
               job={job}
               version={saved?.id}

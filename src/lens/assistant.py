@@ -8,7 +8,10 @@ from pydantic import Field, model_validator
 
 from agent import llm
 
+from . import team
+from .knowledge import retrieve
 from .rules import FIELDS, Intent, Proposal, Strategy, Strict, conflicts, local_parse
+from .semantics import needs_study
 
 Tool = Literal["draft", "coverage", "preview", "cases", "lab", "report", "paper", "answer"]
 LABELS = {
@@ -147,9 +150,46 @@ def run(text, current, memories, use_model, draft_only, context, tools, *, mode=
     """A checkpoint is saved before each bounded, read-only operation."""
     state = state if state is not None else {}
     tick = tick or (lambda _: None)
+    if mode != "ask" and team.selection(text) and not context.get("selected"):
+        return dict(
+            proposal=Proposal(
+                rules=[], notes=[], unresolved=["没有可衔接的方案，请先在同一会话和行情范围内完成对照。"]
+            ),
+            trace=[],
+            advice=None,
+            used=[],
+            mode="local",
+        )
+    cards = retrieve(text)
+    if cards:
+        context = {**context, "knowledge": cards}
+    if (
+        mode != "ask"
+        and "desk" in tools
+        and not context.get("selected")
+        and "plan" not in state
+        and (context.get("multi") or needs_study(text) or "records" in state)
+        and text not in {"检查行情覆盖", "预览候选数量", "查看训练条件", "分析回测", "检查模拟盘"}
+    ):
+        return team.run(text, current, memories, use_model, context, tools, mode, state, tick, ask)
     if "plan" not in state:
         tick("理解目标，规划步骤")
-        task = plan(text, current, memories, use_model, draft_only, context)
+        if context.get("selected") and not context["edit"]:
+            proposal = Proposal(
+                rules=current.rules, join="all", notes=["沿用方案 " + context["selected"]], unresolved=[]
+            )
+            task = Plan(tools=["draft", "preview"], proposal=proposal)
+        else:
+            task = plan(context.get("edit") or text, current, memories, use_model, draft_only, context)
+        if (
+            context.get("selected")
+            and task.proposal
+            and not re.search("移除|删除|改为|改成|取消|去掉|放宽|收紧|调整", context["edit"])
+        ):
+            preserved = [r for r in current.rules if r not in task.proposal.rules]
+            if len(preserved) + len(task.proposal.rules) > 24:
+                raise ValueError("保留原方案后超过 24 个条件")
+            task.proposal.rules = preserved + task.proposal.rules
         steps = list(dict.fromkeys(t for t in task.tools if t != "answer"))
         if mode == "ask":
             steps = [x for x in steps if x != "draft"]
@@ -235,7 +275,11 @@ def run(text, current, memories, use_model, draft_only, context, tools, *, mode=
                 state["reviewed"] = True
                 steps.append("verify")
     advice = None
-    if not use_model and mode == "ask" and not trace:
+    if not use_model and mode == "ask" and cards:
+        advice = Advice(
+            observation=" ".join(k["note"] for k in cards[:3]), uncertainty="来自本地研究口径，未查询实时新闻。"
+        )
+    elif not use_model and mode == "ask" and not trace:
         advice = Advice(
             observation="本机规则可查行情、训练条件、选股预览、回测和模拟盘。", uncertainty="开放式问答请启用大模型。"
         )
@@ -258,6 +302,7 @@ def run(text, current, memories, use_model, draft_only, context, tools, *, mode=
             state["incomplete"] = True
             advice = Advice(observation="工具执行结果已保留。", uncertainty="大模型未能完成解读，请查看下方证据。")
     return dict(
+        knowledge=cards,
         proposal=draft,
         trace=trace,
         advice=advice,

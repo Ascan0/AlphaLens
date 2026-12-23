@@ -1,3 +1,4 @@
+import { StudyView, Study, Reference, References, Option } from './Study'
 import { useEffect, useRef, useState } from 'react'
 import { BrainCircuit, Check, Sparkles, X } from 'lucide-react'
 import { Config } from './Connections'
@@ -44,6 +45,8 @@ export type DraftProposal = {
   notes: string[]
 }
 export type Reading = {
+  study?: Study
+  knowledge?: Reference[]
   proposal?: DraftProposal
   used: string[]
   mode: string
@@ -304,6 +307,8 @@ const active = (r?: Run) =>
   !!r && ['running', 'pausing', 'cancelling'].includes(r.status)
 
 export function Assistant({
+  seed,
+  chooseStudy,
   training,
   reload,
   job,
@@ -320,6 +325,8 @@ export function Assistant({
   apply,
   fields,
 }: {
+  seed?: string
+  chooseStudy: (a: Reading, path: Option, text: string, train: boolean) => void
   training?: import('./Laboratory').LabHint
   reload: () => Promise<unknown>
   job: {
@@ -352,11 +359,12 @@ export function Assistant({
     [rows, list] = useState<Run[]>([]),
     [recent, archives] = useState<Recent[]>()
   const [q, input] = useState(
-      () => sessionStorage.getItem('alpha-prompt-' + sid) || '',
+      () => seed || sessionStorage.getItem('alpha-prompt-' + sid) || '',
     ),
     [error, fail] = useState(''),
     [pending, wait] = useState(false),
-    [mode, select] = useState('assist')
+    [mode, select] = useState(seed ? 'research' : 'assist'),
+    [multi, setMulti] = useState(true)
   const [carry, link] = useState(true),
     [refresh, refreshNow] = useState(0),
     [ready, loaded] = useState(false)
@@ -456,6 +464,7 @@ export function Assistant({
         context,
         use_model: enabled,
         mode,
+        multi: mode === 'research' && multi && text === q.trim(),
         profile: cfg?.active || '',
         carry,
         transfer: cross,
@@ -555,15 +564,58 @@ export function Assistant({
           </>
         )}
         {r.reason && <p className="muted">补查依据 · {r.reason}</p>}
-        {r.trace.map((x) => (
-          <div
-            className={'evidence ' + (x.ok === false ? 'gap' : '')}
-            key={x.tool}
-          >
-            <strong>{x.title}</strong>
-            <p>{x.result}</p>
-          </div>
-        ))}
+        {a?.study && (
+          <StudyView
+            data={a.study}
+            fields={fields}
+            choose={
+              same
+                ? (o, train) => {
+                    if (
+                      (!here ||
+                        JSON.stringify(r.scope) !== JSON.stringify(context)) &&
+                      !confirm(
+                        '将历史方案带入当前工作台并覆盖编辑中的筛选条件？',
+                      )
+                    )
+                      return
+                    chooseStudy(a, o, r.text, train)
+                    close()
+                  }
+                : undefined
+            }
+          />
+        )}
+        {a?.study && !same && (
+          <p className="warning">
+            行情快照或观察日已变更，重新研究后才能采用。
+          </p>
+        )}
+        {a?.knowledge && <References items={a.knowledge} />}
+        {a?.study ? (
+          <details className="studyTrail">
+            <summary>查看协作过程 · {r.trace.length} 步</summary>
+            {r.trace.map((x) => (
+              <div
+                key={x.tool}
+                className={'evidence ' + (x.ok === false ? 'gap' : '')}
+              >
+                <strong>{x.title}</strong>
+                <p>{x.result}</p>
+              </div>
+            ))}
+          </details>
+        ) : (
+          r.trace.map((x) => (
+            <div
+              className={'evidence ' + (x.ok === false ? 'gap' : '')}
+              key={x.tool}
+            >
+              <strong>{x.title}</strong>
+              <p>{x.result}</p>
+            </div>
+          ))
+        )}
         {draft && (
           <>
             <h3>条件草案 · {draft.join === 'all' ? '全部满足' : '任一满足'}</h3>
@@ -790,9 +842,21 @@ export function Assistant({
             </button>
           ))}
         </div>
+        {mode === 'research' && (
+          <label className="multiCheck">
+            <input
+              type="checkbox"
+              checked={multi}
+              onChange={(e) => setMulti(e.target.checked)}
+            />
+            多假设对照 · 专业 Agent 协作
+          </label>
+        )}
         <p className="muted">
           {mode === 'research'
-            ? '预览后临时回测并复核双倍成本，不写入正式报告。'
+            ? multi
+              ? '固定明确条件，对照三种解释，分别回测和复核成本。'
+              : '预览后做临时回测，模糊词仍会触发多方案研究。'
             : mode === 'ask'
               ? '只查询与解释，不生成条件草稿。'
               : '起草和预览筛选条件，由你决定是否采用。'}
@@ -819,7 +883,11 @@ export function Assistant({
           aria-label="助手问题"
           value={q}
           maxLength={1500}
-          placeholder="例如，找温和放量、近期没有大涨的股票"
+          placeholder={
+            latest?.result?.study
+              ? '例如，选 B，增加股价大于 12 元'
+              : '例如，找长期横盘、可能刚启动的股票'
+          }
           onChange={(e) => input(e.target.value)}
         />
         <button

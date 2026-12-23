@@ -14,6 +14,7 @@ from lens import assistant, lab
 from lens.engine import cut, rank
 from lens.ledger import compare
 from lens.rules import Strict
+from lens.specialists import Desk
 
 from .lens import Job, checked, guard, key, one, put, store
 
@@ -236,6 +237,7 @@ class LabHint(Strict):
 
 class Consult(Strict):
     training: LabHint | None = None
+    multi: bool = False
     job: Job
     text: str = Field(min_length=1, max_length=1500)
     context: assistant.Context = Field(default_factory=assistant.Context)
@@ -250,6 +252,7 @@ def prepare(req: Consult):
     job = req.job
     m, t = checked(job)
     context = dict(
+        multi=req.multi,
         market=job.source,
         date=job.asof,
         interval=job.plan.interval,
@@ -337,6 +340,7 @@ def prepare(req: Consult):
         return f"{a['source']} · {a['date']} · {a['state']}，持仓 {len(a['positions'])} 只，待处理 {len(a['pending'])} 笔，最大回撤 {a['drawdown']:.2%}"
 
     tools = dict(
+        desk=Desk(m, t, job.plan, job.history),
         coverage=lambda _: (
             f"{job.source} · {job.asof} · 有效 {int(m.valid[t].sum())}/{len(m.codes)} 只，覆盖 {t + 1} 个交易日"
         ),

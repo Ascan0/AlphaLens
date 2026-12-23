@@ -430,3 +430,170 @@ def test_advice_resume_preserves_evidence(client, monkeypatch):
     resumed = wait_task(client, sid)
     assert resumed["status"] == "done" and resumed["providers"] == ["demo-A", "demo-B"]
     assert len(calls) == 3 and calls[-1]["evidence"] == row["trace"]
+
+
+FUZZY = "找横盘三个月、像是吸筹结束，刚有启动迹象的股票，不要已经突破，近10日涨幅不超过8%，比较三种方案"
+
+
+def team_task(client, text=FUZZY, sid=None, **options):
+    sid = sid or "sessions/" + uuid4().hex
+    req = dict(job=job(), text=text, mode="research", multi=True)
+    req.update(options)
+    assert client.post(sid + "/tasks", json=req).is_success
+    row = wait_task(client, sid)
+    assert row["status"] == "done", row["message"]
+    return row["result"]
+
+
+def test_roles_evidence_and_adoption(client):
+    sid = "sessions/" + uuid4().hex
+    result = team_task(client, sid=sid)
+    study = result["study"]
+    assert len(study["paths"]) == 3
+    assert study["spec"]["window"] == 60
+    assert {x["agent"] for x in result["trace"]} == {
+        "策略",
+        "市场研究",
+        "数据",
+        "历史案例",
+        "因子",
+        "回测",
+        "机器学习",
+        "风控与模拟盘",
+        "独立复核",
+    }
+    seen = set()
+    for x in result["trace"]:
+        assert set(x["parents"]) <= seen
+        assert x["tool"] not in seen
+        seen.add(x["tool"])
+    for option in study["paths"]:
+        assert not option["issues"]
+        assert all(x in option["rules"] for x in study["spec"]["locked"])
+        assert not any(r["metric"] == "high" and r["op"] == ">" for r in option["rules"])
+        assert option["metrics"]["start"] == option["stress"]["start"] == study["start"]
+        assert option["metrics"]["end"] == study["end"]
+        assert option["metrics"]["evaluated"] > 0 and option["columns"]
+        payload = job()
+        payload["strategy"] = dict(rules=option["rules"])
+        assert len(client.post("preview", json=payload).json()["codes"]) == option["count"]
+    assert not client.get("library").json()["versions"]
+    assert not client.get("experiments").json()["items"]
+    b = team_task(client, "选 B", sid, mode="assist")
+    assert b["proposal"]["rules"] == study["paths"][1]["rules"]
+    assert not team_task(client, "选B", sid, mode="assist", carry=False).get("proposal", {}).get("rules")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "找刚启动的行业龙头",
+        "温和放量，市值大于500亿且市值低于30亿",
+        "低波动，股价大于50亿",
+        "刚启动，突破后回踩",
+        "近999天横盘，抗跌",
+        "刚启动，要求突破，不要突破",
+        "刚启动，股价大于20或市值低于50亿",
+    ],
+)
+def test_block_unverifiable_conditions(client, text):
+    result = team_task(client, text)
+    assert all(p["issues"] and "metrics" not in p for p in result["study"]["paths"])
+    assert not any(x["tool"].startswith("replay") for x in result["trace"])
+
+
+def test_fixed_model_and_paper_are_read_only(client):
+    data = job()
+    uid = client.post("experiments", json=dict(job=data, options=dict(auto=True), confirmed=True)).json()["id"]
+    result = wait_result(client)["result"]
+    data["strategy"] = dict(rank="model", experiment=uid)
+    v = client.post("screen", json=data).json()["version"]["id"]
+    assert client.post("backtest", json=dict(version=v)).is_success
+    acct = client.post("start", json=dict(version=v, nonce=str(uuid4()), confirmed=True, mode="auto")).json()
+    before = client.get("library").json()
+    out = team_task(client, job=data, model_ref=uid, version=v, account=acct["id"])
+    assert out["study"]["start"] >= result["artifact"]["valid_from"]
+    assert out["study"]["audit"]["end"] < result["artifact"]["valid_from"]
+    assert all(-1 <= f["ic"] <= 1 for f in out["study"]["audit"]["factors"])
+    trace = {x["tool"]: x["result"] for x in out["trace"]}
+    assert "命中率" in trace["lab"] and "持仓" in trace["paper"] and "策略净收益" in trace["paper"]
+    assert client.get("library").json() == before
+
+
+def test_local_knowledge_and_numeric_units(client):
+    info = team_task(client, "训练因子如何避免泄漏", mode="ask")
+    assert any("scikit-learn.org" in x["source"] for x in info["knowledge"])
+    res = team_task(client, "稳健，市值在100到300亿，10日涨幅8%以内，不要放量", mode="assist")
+    spec = res["study"]["spec"]
+    assert not spec["issues"]
+    assert {(x["metric"], x["op"], x["value"]) for x in spec["locked"]} == {
+        ("cap", ">=", 100),
+        ("cap", "<=", 300),
+        ("return", "<=", 8),
+        ("volume", "<=", 1),
+    }
+    assert all("metrics" not in p for p in res["study"]["paths"])
+
+
+def test_bad_case_and_no_hit_are_distinct(client):
+    panel = market("demo", None)
+    data = job()
+    data["strategy"] = dict(cases=[dict(code=panel.codes[0], day=panel.at(431), like=True)])
+    res = team_task(client, job=data)
+    assert all(p["issues"] for p in res["study"]["paths"])
+    no_hits = team_task(client, "刚启动，股价大于1000000")
+    assert all(p["count"] == 0 and not p["metrics"]["evaluated"] for p in no_hits["study"]["paths"])
+
+
+@pytest.mark.parametrize(
+    ("challenge", "agent"), [("cost", "风控与模拟盘"), ("case", "因子"), ("sample", "回测"), ("data", "数据")]
+)
+def test_independent_recheck_and_role_privacy(client, monkeypatch, challenge, agent):
+    prompts = []
+
+    def infer(messages):
+        payload = json.loads(messages[1]["content"])
+        prompts.append(payload)
+        if "locked" in payload:
+            return dict(
+                phrases=[dict(theme="value", quote="原文不存在")], questions=["是指相对转强吗？"], objective="比较"
+            )
+        return dict(observation="观察", uncertainty="待查", challenge=challenge, next_question="继续吗？")
+
+    monkeypatch.setattr(llm, "chat_json", infer)
+    llm.save_override(dict(model="offline", api_key="fixture-only", base_url="https://example.invalid"))
+    out = team_task(client, profile=client.get("connection").json()["active"], use_model=True)
+    assert len(prompts) == 2 and "alternatives" in prompts[1]
+    assert not any(x in json.dumps(prompts) for x in ["fixture-only", "positions", "cash", "D001"])
+    assert out["study"]["spec"]["themes"] == ["base", "start"]
+    assert next(x["agent"] for x in out["trace"] if x["tool"] == "recheck") == agent
+
+
+def test_research_resume_does_not_repeat_trials(client, monkeypatch):
+    from lens import specialists
+
+    gate = threading.Event()
+    done = threading.Event()
+    calls = []
+    original = specialists.evaluate
+
+    def evaluate(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            gate.set()
+            done.wait(5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(specialists, "evaluate", evaluate)
+    sid = "sessions/" + uuid4().hex
+    uid = client.post(sid + "/tasks", json=dict(job=job(), text=FUZZY, mode="research")).json()["id"]
+    path = sid + "/tasks/" + uid + "/"
+    try:
+        assert gate.wait(3)
+        assert client.post(path + "pause", json={}).is_success
+    finally:
+        done.set()
+    assert wait_task(client, sid)["status"] == "paused"
+    assert client.post(path + "resume", json={}).is_success
+    assert wait_task(client, sid)["status"] == "done"
+    assert len(calls) == 6

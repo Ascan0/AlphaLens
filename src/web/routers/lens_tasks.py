@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.encoders import jsonable_encoder
 
 from agent import llm
-from lens import assistant
+from lens import assistant, team
 from lens.rules import Strategy, Strict
 
 from .lens import guard, key, store
@@ -94,7 +94,7 @@ def _view(row):
         scope=row["request"]["context"],
         plan=job["plan"],
         version=row["request"]["version"],
-        steps=[assistant.LABELS[k] for k in state.get("steps", [])],
+        steps=[state.get("titles", {}).get(k) or assistant.LABELS.get(k, k) for k in state.get("steps", [])],
         trace=state.get("trace", []),
         reason=state.get("reason"),
         providers=list(dict.fromkeys(row.get("providers", []))),
@@ -137,7 +137,9 @@ def _history(rows, stamp, carry):
 def _summary(row):
     result = row["result"]
     p = result.get("proposal")
+    study = result.get("study") or {}
     return dict(
+        alternatives=[dict(id=x["id"], name=x["name"], issues=x["issues"][:2]) for x in study.get("paths", [])],
         question=row["request"]["text"][:350],
         rules=p["rules"] if p else None,
         unresolved=p["unresolved"][:3] if p else [],
@@ -195,9 +197,26 @@ def _execute(row, req, selected, cfg, history, signal):
                 count=req.training.count,
             )
         current = req.job.strategy
-        if history and req.mode != "ask":
+        if history and req.mode != "ask" and (choice := team.selection(req.text)):
+            previous = next((r for r in reversed(history) if r["result"].get("study")), None)
+            if previous:
+                picked = next((x for x in previous["result"]["study"]["paths"] if x["id"] == choice[0]), None)
+                if (
+                    not picked
+                    or picked["issues"]
+                    or current.model_dump(mode="json") != previous["request"]["job"]["strategy"]
+                    or req.job.plan.model_dump(mode="json") != previous["request"]["job"]["plan"]
+                ):
+                    raise HTTPException(422, "方案不可用或编辑器已改变，请从历史卡片核对后采用。")
+                current = Strategy.model_validate({**current.model_dump(), "rules": picked["rules"], "join": "all"})
+                current._artifact = req.job.strategy._artifact
+                context["selected"] = picked["name"]
+                context["edit"] = choice[1]
+        if history and req.mode != "ask" and not context.get("selected"):
             for r in reversed(history):
                 if current.model_dump(mode="json") != r["request"]["job"]["strategy"]:
+                    break
+                if r["result"].get("study"):
                     break
                 proposal = r["result"].get("proposal")
                 if proposal and proposal["rules"]:

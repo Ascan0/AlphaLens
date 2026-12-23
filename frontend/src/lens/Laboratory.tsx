@@ -73,6 +73,7 @@ type Current = {
   history: number
 }
 export function Laboratory({
+  seed,
   onHint,
   job,
   registry,
@@ -84,6 +85,7 @@ export function Laboratory({
   days,
   version,
 }: {
+  seed?: { columns: number[]; name: string }
   onHint: (hint: LabHint | undefined) => void
   job: Current
   registry: Registry
@@ -95,9 +97,11 @@ export function Laboratory({
   days: number
   version?: string
 }) {
-  const [opt, options] = useState(initial),
+  const [opt, options] = useState(
+      seed?.columns.length ? { ...initial, columns: seed.columns } : initial,
+    ),
     [scope, setScope] = useState(!!job.strategy.rules.length),
-    [title, name] = useState('量价排序实验'),
+    [title, name] = useState(seed?.name || '量价排序实验'),
     [error, fail] = useState(''),
     [working, busy] = useState(false)
   const [horizon, interval] = useState(job.plan.interval),
