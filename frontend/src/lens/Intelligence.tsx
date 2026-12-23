@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import { BrainCircuit, Check, Sparkles, X } from 'lucide-react'
+import { Config } from './Connections'
 import { call, Rule, Strategy, Plan } from './types'
 import { explain } from './phrasing'
 
 const scopes: Record<string, string> = {
-  independent: '独立任务',
+  independent: '当前会话',
   project: '项目记忆',
   personal: '个人记忆',
 }
@@ -47,7 +48,7 @@ export type Reading = {
   used: string[]
   mode: string
   suggested_rank?: string
-  trace: { title: string; tool: string; result: string }[]
+  trace: { title: string; tool: string; result: string; ok?: boolean }[]
   advice?: { observation: string; uncertainty: string }
 }
 export function MemoryControl({
@@ -132,7 +133,7 @@ export function MemoryControl({
           )}
           <span className="muted">
             {scope === 'independent'
-              ? '不读取历史偏好'
+              ? '仅衔接本次对话'
               : '仅使用勾选项 · ' + context.include.length + ' 条'}
           </span>
           <button className="plain" onClick={manage}>
@@ -268,127 +269,43 @@ export function MemoryControl({
   )
 }
 
-type Config = { base_url: string; model: string; configured: boolean }
-export function Connection({ reload }: { reload: () => Promise<unknown> }) {
-  const [cfg, set] = useState<Config>(),
-    [key, input] = useState(''),
-    [message, note] = useState(''),
-    [busy, wait] = useState(false)
-  useEffect(() => {
-    call<Config>('connection')
-      .then(set)
-      .catch((e) => note(e.message))
-  }, [])
-  async function run(action: string) {
-    wait(true)
-    note('')
-    try {
-      if (action === 'reset') {
-        set(await call<Config>('connection/reset', {}))
-        note('已清除本机覆盖设置，恢复环境配置。')
-      } else {
-        await call('connection', {
-          base_url: cfg!.base_url,
-          model: cfg!.model,
-          api_key: key,
-          save: action === 'save',
-        })
-        note(
-          action === 'save'
-            ? '连接成功，配置已保存在本机。'
-            : '连接成功，未保存。',
-        )
-        if (action === 'save') set(await call<Config>('connection'))
-      }
-      if (action !== 'test') {
-        input('')
-        await reload()
-      }
-    } catch (e) {
-      note((e as Error).message)
-    } finally {
-      wait(false)
-    }
-  }
-  return (
-    <div className="intel">
-      <div className="spread">
-        <h2>大模型 API</h2>
-        <span className="tag">
-          {cfg?.configured ? '已配置' : '本地规则可用'}
-        </span>
-      </div>
-      {cfg && (
-        <fieldset disabled={busy}>
-          <div className="formGrid">
-            <label>
-              兼容 OpenAI 的接口根地址
-              <input
-                aria-label="API 地址"
-                value={cfg.base_url}
-                onChange={(e) => {
-                  set({ ...cfg, base_url: e.target.value })
-                  input('')
-                  note('')
-                }}
-              />
-            </label>
-            <label>
-              模型名称
-              <input
-                value={cfg.model}
-                onChange={(e) => {
-                  set({ ...cfg, model: e.target.value })
-                  note('')
-                }}
-              />
-            </label>
-            <label>
-              API 密钥
-              <input
-                type="password"
-                autoComplete="off"
-                placeholder={
-                  cfg.configured ? '同一地址可留空沿用' : '仅在本机填写'
-                }
-                value={key}
-                onChange={(e) => {
-                  input(e.target.value)
-                  note('')
-                }}
-              />
-            </label>
-          </div>
-          <p className="muted">
-            自动追加 /chat/completions。测试只发送一条 JSON 检查消息，可能产生
-            API 费用。保存后密钥存入本机权限受限的明文配置文件，也可通过
-            LLM_API_KEY 环境变量配置。
-          </p>
-          <div className="row">
-            <button onClick={() => run('test')}>测试连接</button>
-            <button className="primary" onClick={() => run('save')}>
-              验证并保存
-            </button>
-            <button
-              onClick={() =>
-                confirm('清除本机接口设置，恢复环境配置？') && run('reset')
-              }
-            >
-              清除设置
-            </button>
-          </div>
-        </fieldset>
-      )}
-      {(message || busy) && (
-        <p role="status" className="note">
-          {busy ? '正在验证连接…' : message}
-        </p>
-      )}
-    </div>
-  )
+export function resetSession() {
+  const x = crypto.randomUUID().split('-').join('')
+  sessionStorage.setItem('alpha-session', x)
+  return x
 }
+type Run = {
+  id: string
+  text: string
+  mode: string
+  model: string
+  profile: string
+  created: string
+  message: string
+  status: string
+  steps: string[]
+  trace: Reading['trace']
+  reason?: string
+  providers: string[]
+  turns: number
+  tokens: number
+  calls: number
+  elapsed: number
+  result?: Reading
+  source: string
+  asof: string
+  snapshot: string
+  scope: Context
+  strategy: Strategy
+  version?: string
+}
+type Recent = { sid: string; label: string; created: string; status: string }
+const active = (r?: Run) =>
+  !!r && ['running', 'pausing', 'cancelling'].includes(r.status)
 
 export function Assistant({
+  training,
+  reload,
   job,
   version,
   account,
@@ -403,7 +320,10 @@ export function Assistant({
   apply,
   fields,
 }: {
+  training?: import('./Laboratory').LabHint
+  reload: () => Promise<unknown>
   job: {
+    snapshot: string
     strategy: Strategy
     source: string
     asof: string
@@ -425,40 +345,292 @@ export function Assistant({
   fields: Record<string, string>
 }) {
   const ref = useRef<HTMLDialogElement>(null)
-  const [q, input] = useState(''),
-    [reading, result] = useState<Reading>(),
+  const [sid, selectSession] = useState(
+    () => sessionStorage.getItem('alpha-session') || resetSession(),
+  )
+  const [cfg, config] = useState<Config>(),
+    [rows, list] = useState<Run[]>([]),
+    [recent, archives] = useState<Recent[]>()
+  const [q, input] = useState(
+      () => sessionStorage.getItem('alpha-prompt-' + sid) || '',
+    ),
     [error, fail] = useState(''),
-    [busy, wait] = useState(false)
+    [pending, wait] = useState(false),
+    [mode, select] = useState('assist')
+  const [carry, link] = useState(true),
+    [refresh, refreshNow] = useState(0),
+    [ready, loaded] = useState(false)
+  useEffect(() => {
+    if (q) sessionStorage.setItem('alpha-prompt-' + sid, q)
+    else sessionStorage.removeItem('alpha-prompt-' + sid)
+  }, [sid, q])
+  const latest = rows[rows.length - 1]
+  const running = active(latest)
+  const locked = running || latest?.status === 'paused'
+  const base = 'sessions/' + sid
+  const enabled = !!(cfg?.configured ?? configured) && remote
+  const previous = rows.filter((x) => x.status === 'done').slice(-4)
+  const destination =
+    cfg?.profiles.find((x) => x.id === cfg.active)?.label || cfg?.model
   useEffect(() => {
     ref.current?.showModal()
+    call<Config>('connection')
+      .then(config)
+      .catch((e) => fail(e.message))
   }, [])
+  useEffect(() => {
+    let alive = true,
+      timer = 0
+    async function fetchRuns() {
+      try {
+        const data = await call<Run[]>(base)
+        if (!alive) return
+        list(data)
+        loaded(true)
+        if (active(data[data.length - 1]))
+          timer = window.setTimeout(fetchRuns, 650)
+      } catch (e) {
+        if (alive) {
+          fail((e as Error).message)
+          timer = window.setTimeout(fetchRuns, 3000)
+        }
+      }
+    }
+    void fetchRuns()
+    return () => {
+      alive = false
+      clearTimeout(timer)
+    }
+  }, [base, refresh])
   function nav(n: number) {
     close()
     go(n)
   }
-  async function run(text: string) {
-    if (busy) return
-    input(text)
+  function changeSession(id?: string) {
+    const next = id || resetSession()
+    sessionStorage.setItem('alpha-session', next)
+    selectSession(next)
+    list([])
+    loaded(false)
+    archives(undefined)
+    input(sessionStorage.getItem('alpha-prompt-' + next) || '')
+    set(freshContext())
+    fail('')
+    link(true)
+    refreshNow((n) => n + 1)
+  }
+  async function act(fn: () => Promise<void>) {
     wait(true)
     fail('')
-    result(undefined)
     try {
-      result(
-        await call<Reading>('assistant', {
-          text,
-          job,
-          version,
-          account,
-          model_ref: modelRef,
-          context,
-          use_model: remote && configured,
-        }),
-      )
+      await fn()
     } catch (e) {
       fail((e as Error).message)
     } finally {
       wait(false)
+      refreshNow((x) => x + 1)
     }
+  }
+  function confirmTransfer() {
+    return confirm(
+      '将最近最多 4 轮的问题、规则、证据摘要及当前任务进度发送至 ' +
+        destination +
+        '（' +
+        cfg?.base_url +
+        '）以继续研究？取消后不发送。',
+    )
+  }
+  function run(text: string) {
+    if (pending || locked || !ready) return
+    const cross =
+      enabled && carry && previous.some((x) => x.profile !== cfg?.active)
+    if (cross && !confirmTransfer()) return
+    void act(async () => {
+      await call(base + '/tasks', {
+        job,
+        text,
+        version,
+        account,
+        model_ref: modelRef,
+        training,
+        context,
+        use_model: enabled,
+        mode,
+        profile: cfg?.active || '',
+        carry,
+        transfer: cross,
+      })
+      if (q.trim() === text) {
+        sessionStorage.removeItem('alpha-prompt-' + sid)
+        input('')
+      }
+      loaded(false)
+    })
+  }
+  function control(action: string) {
+    const cross =
+      action === 'resume' &&
+      latest.profile !== 'local' &&
+      cfg?.active !== latest.profile
+    if (cross && (!cfg?.configured || !confirmTransfer())) return
+    if (
+      action === 'resume' &&
+      latest.profile !== 'local' &&
+      !cross &&
+      !confirm('继续使用模型处理这项任务及发起时勾选的偏好？')
+    )
+      return
+    void act(async () => {
+      await call(base + '/tasks/' + latest.id + '/' + action, {
+        profile: cfg?.active || '',
+        transfer: cross,
+      })
+    })
+  }
+  function renderRun(r: Run, now: boolean) {
+    const a = r.result
+    const draft = a?.proposal
+    const same =
+      r.source === job.source &&
+      r.asof === job.asof &&
+      r.snapshot === job.snapshot
+    const here = now && same && (r.version ?? undefined) === version
+    return (
+      <div className="agentResult">
+        <div className="muted">
+          {r.providers?.length > 1 ? r.providers.join(' → ') : r.model} ·{' '}
+          {r.source} · {r.asof} · 衔接 {r.turns} 轮 · {r.elapsed} 秒
+        </div>
+        {now && <h3>{r.text}</h3>}
+        <div className="spread">
+          <strong aria-live="polite">{r.message}</strong>
+          {r.calls > 0 && (
+            <span className="muted">
+              {r.calls} 次请求 · {r.tokens} tokens
+            </span>
+          )}
+        </div>
+        {(active(r) || r.status === 'paused') && (
+          <>
+            <progress
+              max={Math.max(1, r.steps.length)}
+              value={r.steps.length ? r.trace.length : undefined}
+            />
+            <p className="muted">{r.steps.slice(r.trace.length).join(' → ')}</p>
+          </>
+        )}
+        {now && (
+          <div className="row">
+            {r.status === 'running' && (
+              <button disabled={pending} onClick={() => control('pause')}>
+                暂停
+              </button>
+            )}
+            {['failed', 'paused'].includes(r.status) && r.calls < 6 && (
+              <button disabled={pending} onClick={() => control('resume')}>
+                继续任务
+              </button>
+            )}
+            {locked && r.status !== 'cancelling' && (
+              <button disabled={pending} onClick={() => control('cancel')}>
+                取消任务
+              </button>
+            )}
+            {r.status === 'failed' && (
+              <button
+                onClick={() => {
+                  input(r.text)
+                  toggle(false)
+                }}
+              >
+                改用本机重试
+              </button>
+            )}
+          </div>
+        )}
+        {a?.advice && (
+          <>
+            <p>{a.advice.observation}</p>
+            <p className="muted">{a.advice.uncertainty}</p>
+          </>
+        )}
+        {r.reason && <p className="muted">补查依据 · {r.reason}</p>}
+        {r.trace.map((x) => (
+          <div
+            className={'evidence ' + (x.ok === false ? 'gap' : '')}
+            key={x.tool}
+          >
+            <strong>{x.title}</strong>
+            <p>{x.result}</p>
+          </div>
+        ))}
+        {draft && (
+          <>
+            <h3>条件草案 · {draft.join === 'all' ? '全部满足' : '任一满足'}</h3>
+            {draft.rules.map((rule, i) => (
+              <p key={i}>{explain(rule, fields)}</p>
+            ))}
+            {draft.notes.map((x, i) => (
+              <p key={i} className="muted">
+                {x}
+              </p>
+            ))}
+            {draft.unresolved.map((x, i) => (
+              <p key={i} className="warning">
+                {x}
+              </p>
+            ))}
+            {same ? (
+              <button
+                className="primary"
+                onClick={() => {
+                  if (
+                    (!here ||
+                      JSON.stringify(r.scope) !== JSON.stringify(context)) &&
+                    !confirm('将这份历史草案带入当前编辑器，替换筛选条件？')
+                  )
+                    return
+                  apply(
+                    {
+                      ...a,
+                      suggested_rank:
+                        JSON.stringify(r.scope) === JSON.stringify(context)
+                          ? a.suggested_rank
+                          : undefined,
+                    },
+                    r.text,
+                  )
+                  close()
+                }}
+              >
+                <Check />
+                带入编辑器
+              </button>
+            ) : (
+              <p>行情或观察日已变化，请在原范围重新核对。</p>
+            )}
+          </>
+        )}
+        {now && a && (
+          <>
+            <p className="muted">本轮读取 {a.used.length} 条授权记忆</p>
+            <div className="row">
+              {here && r.trace.some((x) => x.tool === 'lab') && (
+                <button onClick={() => nav(7)}>前往训练工作台</button>
+              )}
+              {here &&
+                version &&
+                r.trace.some((x) => ['report', 'trial'].includes(x.tool)) && (
+                  <button onClick={() => nav(2)}>打开历史验证</button>
+                )}
+              {here && version && (
+                <button onClick={() => nav(3)}>打开模拟盘</button>
+              )}
+            </div>
+          </>
+        )}
+      </div>
+    )
   }
   return (
     <dialog
@@ -467,48 +639,168 @@ export function Assistant({
       aria-label="研究助手"
       onCancel={close}
     >
-      <div className="spread">
+      <div className="agentHeading spread">
         <div className="row">
           <Sparkles />
           <h2>研究助手</h2>
         </div>
-        <button aria-label="关闭助手" onClick={close}>
-          <X />
+        <div className="row">
+          <button disabled={pending} onClick={() => changeSession()}>
+            新会话
+          </button>
+          <button aria-label="关闭助手" onClick={close}>
+            <X />
+          </button>
+        </div>
+      </div>
+      <div className="spread">
+        <span className="muted">
+          {job.source} · {job.asof} · {job.strategy.rules.length} 条规则
+        </span>
+        <button
+          className="plain"
+          disabled={pending}
+          onClick={() =>
+            recent
+              ? archives(undefined)
+              : act(async () => archives(await call<Recent[]>('sessions')))
+          }
+        >
+          会话记录
         </button>
       </div>
+      {recent && (
+        <div className="archive">
+          <p className="muted">
+            仅在本机保存。打开会话不会切换当前行情与策略。
+          </p>
+          {recent.map((r) => (
+            <button
+              key={r.sid}
+              className={sid === r.sid ? 'activeExp' : ''}
+              onClick={() => changeSession(r.sid)}
+            >
+              {r.label}
+              <br />
+              <small>
+                {r.created.replace('T', ' ')} · {r.status}
+              </small>
+            </button>
+          ))}
+          {!recent.length && <p>暂无会话</p>}
+          {rows.length > 0 && !locked && (
+            <button
+              onClick={() =>
+                confirm('永久删除本次会话的任务与问答记录？') &&
+                act(async () => {
+                  await call(base + '/clear', {})
+                  sessionStorage.removeItem('alpha-prompt-' + sid)
+                  changeSession()
+                })
+              }
+            >
+              删除当前会话记录
+            </button>
+          )}
+        </div>
+      )}
       <div className="muted">
-        {job.source} · {job.asof} · 当前 {job.strategy.rules.length} 条规则{' '}
-        {version && '· 策略 ' + version} {modelRef && '· 实验 ' + modelRef}{' '}
-        {account && '· 模拟账户 ' + account.slice(-6)}
+        {training &&
+          '训练草案 · ' +
+            training.interval +
+            ' 日 · ' +
+            training.options.columns.length +
+            ' 个因子'}{' '}
+        {version && '策略 ' + version} {modelRef && ' · 实验 ' + modelRef}{' '}
+        {account && ' · 账户 ' + account.slice(-6)}
       </div>
-      <fieldset disabled={busy}>
-        <MemoryControl
-          context={context}
-          set={(x) => {
-            set(x)
-            result(undefined)
-          }}
-          manage={() => nav(8)}
-        />
-        {configured ? (
-          <label>
+      {rows.length > 1 && (
+        <details className="pastTurns">
+          <summary>本会话此前 {rows.length - 1} 轮</summary>
+          {rows.slice(0, -1).map((r) => (
+            <details key={r.id}>
+              <summary>{r.text}</summary>
+              {renderRun(r, false)}
+            </details>
+          ))}
+        </details>
+      )}
+      <fieldset disabled={pending}>
+        <div className="agentProvider row">
+          {cfg?.configured ? (
+            <label>
+              <input
+                type="checkbox"
+                checked={remote}
+                onChange={(e) => toggle(e.target.checked)}
+              />
+              使用大模型
+            </label>
+          ) : null}
+          {!!cfg?.profiles.length && (
+            <select
+              aria-label="助手模型"
+              value={cfg.active}
+              onChange={(e) => {
+                const id = e.target.value
+                void act(async () => {
+                  config(
+                    await call<Config>('connection/' + id + '/activate', {}),
+                  )
+                  window.dispatchEvent(new Event('alpha-profile'))
+                  await reload()
+                })
+              }}
+            >
+              {cfg.active === 'environment' && (
+                <option value="environment" disabled>
+                  环境配置
+                </option>
+              )}
+              {cfg.profiles.map((x) => (
+                <option value={x.id} key={x.id}>
+                  {x.label} · {x.model} · {x.id.slice(-5)}
+                </option>
+              ))}
+            </select>
+          )}
+          <button className="plain" onClick={() => nav(6)}>
+            配置大模型
+          </button>
+        </div>
+        <MemoryControl context={context} set={set} manage={() => nav(8)} />
+        {previous.length > 0 && (
+          <label className="muted">
             <input
               type="checkbox"
-              checked={remote}
-              onChange={(e) => {
-                toggle(e.target.checked)
-                result(undefined)
-              }}
+              checked={carry}
+              onChange={(e) => link(e.target.checked)}
             />
-            使用大模型
+            衔接最近 4 轮内的同范围摘要
           </label>
-        ) : (
-          <button onClick={() => nav(6)}>配置大模型</button>
         )}
+        <div className="labTabs">
+          {[
+            ['ask', '问答'],
+            ['assist', '协作'],
+            ['research', '研究'],
+          ].map(([k, v]) => (
+            <button key={k} aria-pressed={mode === k} onClick={() => select(k)}>
+              {v}
+            </button>
+          ))}
+        </div>
         <p className="muted">
-          {remote && configured
-            ? '发送本次问题、规则、勾选的偏好和被查询的汇总，不发送持仓明细。'
-            : '本机可查行情、预览选股、起草规则。每次以当前页面为准。'}
+          {mode === 'research'
+            ? '预览后临时回测并复核双倍成本，不写入正式报告。'
+            : mode === 'ask'
+              ? '只查询与解释，不生成条件草稿。'
+              : '起草和预览筛选条件，由你决定是否采用。'}
+          {enabled
+            ? '将向 ' +
+              cfg?.model +
+              ' 发送问题、规则、勾选偏好和相关摘要，最多 6 次调用。'
+            : '本机使用规则和当前数据。'}
         </p>
         <div className="row">
           {[
@@ -518,7 +810,7 @@ export function Assistant({
             ...(version ? ['分析回测'] : []),
             ...(account ? ['检查模拟盘'] : []),
           ].map((x) => (
-            <button key={x} onClick={() => run(x)}>
+            <button key={x} disabled={locked || !ready} onClick={() => run(x)}>
               {x}
             </button>
           ))}
@@ -527,63 +819,23 @@ export function Assistant({
           aria-label="助手问题"
           value={q}
           maxLength={1500}
-          placeholder="例如，找最近温和放量、没有大涨的股票"
-          onChange={(e) => {
-            input(e.target.value)
-            result(undefined)
-          }}
+          placeholder="例如，找温和放量、近期没有大涨的股票"
+          onChange={(e) => input(e.target.value)}
         />
-        <button className="primary" disabled={!q.trim()} onClick={() => run(q)}>
-          {busy ? '核对中…' : '执行只读任务'}
+        <button
+          className="primary"
+          disabled={!ready || locked || !q.trim()}
+          onClick={() => run(q.trim())}
+        >
+          {locked ? '任务进行中' : '发送并执行'}
         </button>
       </fieldset>
-      {error && <p className="warning">{error}</p>}
-      {reading && (
-        <>
-          <h3>工具记录 · 读取 {reading.used.length} 条记忆</h3>
-          {reading.trace.map((x) => (
-            <div className="evidence" key={x.tool}>
-              <strong>{x.title}</strong>
-              <p>{x.result}</p>
-            </div>
-          ))}
-          {reading.advice && (
-            <>
-              <p>{reading.advice.observation}</p>
-              <p className="muted">{reading.advice.uncertainty}</p>
-            </>
-          )}
-          {reading.proposal && (
-            <>
-              <h3>条件草案</h3>
-              {reading.proposal.rules.map((r, i) => (
-                <p key={i}>{explain(r, fields)}</p>
-              ))}
-              {reading.proposal.unresolved.map((x, i) => (
-                <p key={i} className="warning">
-                  {x}
-                </p>
-              ))}
-              <button
-                className="primary"
-                onClick={() => {
-                  apply(reading, q)
-                  close()
-                }}
-              >
-                <Check />
-                带入编辑器
-              </button>
-            </>
-          )}
-          {reading.trace.some((x) => x.tool === 'lab') && (
-            <button onClick={() => nav(7)}>前往训练工作台</button>
-          )}
-          {version && reading.trace.some((x) => x.tool === 'report') && (
-            <button onClick={() => nav(2)}>打开历史验证</button>
-          )}
-        </>
+      {error && (
+        <p className="warning" role="alert">
+          {error}
+        </p>
       )}
+      {latest && renderRun(latest, true)}
     </dialog>
   )
 }

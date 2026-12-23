@@ -63,7 +63,7 @@ async def agent_settings():
     except Exception as e:  # pragma: no cover
         return JSONResponse(content={"success": False, "message": f"读取配置失败: {e}"}, status_code=500)
     mask = cfg.get("api_key") or ""
-    masked = (mask[:4] + "****" + mask[-4:]) if len(mask) > 8 else ("****" if mask else "")
+    masked = "****" if mask else ""
     return JSONResponse(
         content={
             "success": True,

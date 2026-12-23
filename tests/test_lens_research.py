@@ -21,6 +21,7 @@ from src.web.routers import lens_research
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(llm.profiles, "KEYCHAIN", False)
     monkeypatch.setenv("ALPHALENS_STATE", str(tmp_path / "research.db"))
     monkeypatch.setattr(llm, "_OVERRIDE_FILE", tmp_path / "mock.json")
     monkeypatch.setattr(llm, "_SA_ROOT", tmp_path)
@@ -222,3 +223,210 @@ def test_stop_without_artifact(client, monkeypatch):
         release.set()
     item = wait_result(client)
     assert "result" not in item and item["state"] == "cancelled"
+
+
+def wait_task(c, sid):
+    for _ in range(250):
+        row = c.get(sid).json()[-1]
+        if row["status"] not in ("running", "pausing", "cancelling"):
+            return row
+        time.sleep(0.02)
+    pytest.fail("task timed out")
+
+
+def test_session_boundaries_and_trials(client):
+    sid = "sessions/" + uuid4().hex
+
+    def run(text, **kw):
+        assert client.post(sid + "/tasks", json=dict(job=job(), text=text, **kw)).status_code == 200
+        row = wait_task(client, sid)
+        assert row["status"] == "done", row
+        return row
+
+    a = run("股价大于12，20日涨幅低于15%", mode="research")
+    assert [x["tool"] for x in a["trace"]] == ["coverage", "draft", "preview", "trial", "stress", "verify"]
+    assert not client.get("library").json()["versions"]
+    b = run("股价改为大于18")
+    assert b["turns"] == 1
+    assert {x["value"] for x in b["result"]["proposal"]["rules"]} == {18, 15}
+    assert not run("看行情覆盖", context=dict(scope="personal"))["turns"]
+    assert not run("股价大于1000000", mode="research", carry=False)["turns"]
+    assert [x["tool"] for x in client.get(sid).json()[-1]["trace"]][-2:] == ["diagnose", "verify"]
+    assert run("检查行情覆盖", mode="ask")["turns"] == 1
+    assert not client.get("sessions/" + uuid4().hex).json()
+    assert client.get("sessions").json()[0]["sid"] == sid.split("/")[1]
+    assert client.post(sid + "/clear", json={}).is_success
+    assert not client.get(sid).json()
+
+
+def test_profile_handoff_is_pinned_and_consent_based(client, monkeypatch):
+    calls = []
+    entered = threading.Event()
+    release = threading.Event()
+
+    def stub(url, payload, api_key, timeout=90):
+        msgs = payload["messages"]
+        if len(msgs) == 1:
+            answer = dict(ok=True)
+        else:
+            calls.append((url, api_key, msgs[1]["content"]))
+            if len(calls) == 1:
+                entered.set()
+                release.wait(4)
+            if "observation" in msgs[0]["content"]:
+                answer = dict(observation="查询完成", uncertainty="演示数据")
+            else:
+                answer = dict(tools=["coverage"])
+        return dict(choices=[dict(message=dict(content=json.dumps(answer)))], usage=dict(total_tokens=10))
+
+    monkeypatch.setattr(llm, "_post", stub)
+
+    def save(label):
+        cfg = dict(
+            base_url="https://example.invalid/v1", model="sample", api_key=label + "-fixture", label=label, save=True
+        )
+        assert client.post("connection", json=cfg).is_success
+        r = client.get("connection")
+        assert "fixture" not in r.text
+        return r.json()["active"]
+
+    one = save("first")
+    sid = "sessions/" + uuid4().hex
+    payload = dict(job=job(), text="检查行情覆盖", profile=one, use_model=True)
+    try:
+        assert client.post(sid + "/tasks", json=payload).is_success
+        assert entered.wait(2)
+        two = save("second")
+    finally:
+        release.set()
+    r = wait_task(client, sid)
+    assert r["calls"] == 2 and r["tokens"] == 20 and r["profile"] == one
+    assert [x[1] for x in calls] == ["first-fixture"] * 2
+    assert client.post(sid + "/tasks", json=payload).status_code == 409
+    payload.update(profile=two, text="接着分析")
+    assert client.post(sid + "/tasks", json=payload).status_code == 409
+    assert client.post(sid + "/tasks", json=dict(**payload, transfer=True)).is_success
+    assert (
+        wait_task(client, sid)["turns"] == 1
+        and json.loads(calls[2][2])["context"]["history"][0]["question"] == "检查行情覆盖"
+    )
+    assert calls[2][1] == "second-fixture"
+    assert client.post(sid + "/tasks", json=dict(**payload, carry=False)).is_success
+    assert wait_task(client, sid)["turns"] == 0 and not json.loads(calls[-1][2])["context"]["history"]
+    assert "fixture" not in client.get(sid).text
+    assert client.post("connection/" + one + "/activate", json={}).json()["active"] == one
+    assert client.post("connection/" + two + "/delete", json={}).json()["active"] == one
+    assert "second-fixture" not in llm._OVERRIDE_FILE.read_text()
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_pause_does_not_repeat_finished_work(client, monkeypatch, cancel):
+    entered = threading.Event()
+    release = threading.Event()
+    sid = "sessions/" + uuid4().hex
+    seen = []
+
+    def trial(m, t, s, p, history):
+        seen.append(p.fee)
+        entered.set()
+        release.wait(5)
+        return dict(b=dict(periods=[1], evaluated=1, net=0.01, drawdown=-0.01), a=dict(net=0), summary="测试")
+
+    monkeypatch.setattr(lens_research, "compare", trial)
+    post = dict(job=job(), text="股价大于1", mode="research")
+    uid = client.post(sid + "/tasks", json=post).json()["id"]
+    path = sid + "/tasks/" + uid + "/"
+    try:
+        assert entered.wait(2)
+        assert client.post(path + ("cancel" if cancel else "pause"), json={}).is_success
+        assert client.post(sid + "/tasks", json=post).status_code == 409
+    finally:
+        release.set()
+    row = wait_task(client, sid)
+    if cancel:
+        assert row["status"] == "cancelled" and not row["result"]
+        assert client.post(path + "resume", json={}).status_code == 409
+        return
+    assert row["status"] == "paused"
+    assert client.post(path + "resume", json={}).is_success
+    assert wait_task(client, sid)["status"] == "done"
+    assert seen == [3, 6]
+
+
+def test_no_transfer_of_revoked_memory(client, monkeypatch):
+    sid = "sessions/" + uuid4().hex
+    item = client.post("memories", json=dict(text="偏好", scope="personal")).json()[0]
+    args = dict(job=job(), text="检查行情", context=dict(scope="personal", include=[item["id"]]))
+    client.post(sid + "/tasks", json=args)
+    assert wait_task(client, sid)["result"]["used"] == [item["id"]]
+    client.post("memories/" + item["id"] + "/delete", json={})
+    client.post(sid + "/tasks", json=args)
+    row = wait_task(client, sid)
+    assert row["turns"] == 0 and row["result"]["used"] == []
+
+
+def test_linked_training_plan_and_combined_local_question(client):
+    sid = "sessions/" + uuid4().hex
+    cfg = dict(options=dict(algorithm="tree", split=80), interval=60, count=7, filtered=True, objective="positive")
+    assert client.post(sid + "/tasks", json=dict(job=job(), text="训练条件", training=cfg)).is_success
+    item = wait_task(client, sid)
+    evidence = item["trace"][0]
+    assert not evidence["ok"] and all(k in evidence["result"] for k in ["决策树", "60日", "7只", "验证期不足"])
+    assert not client.get("experiments").json()["items"]
+    assert client.post(sid + "/tasks", json=dict(job=job(), text="股价大于12，回测", mode="research")).is_success
+    assert "trial" in [x["tool"] for x in wait_task(client, sid)["trace"]]
+    assert (
+        client.post(sid + "/tasks", json=dict(job=job(), text="行情", context=dict(scope="project"))).status_code == 422
+    )
+
+
+def test_cross_model_resume_and_recovery(client, monkeypatch):
+    sid = "sessions/" + uuid4().hex
+    calls = []
+
+    def stub(url, payload, api_key, timeout=90):
+        calls.append(api_key)
+        if len(calls) == 1:
+            raise RuntimeError("temporary failure")
+        answer = dict(tools=["coverage"]) if len(calls) == 2 else dict(observation="覆盖", uncertainty="演示")
+        return dict(choices=[dict(message=dict(content=json.dumps(answer)))])
+
+    monkeypatch.setattr(llm, "_post", stub)
+    llm.save_override(dict(base_url="https://example.invalid", api_key="key-A", model="A"))
+    one = client.get("connection").json()["active"]
+    r = client.post(sid + "/tasks", json=dict(job=job(), text="行情覆盖", use_model=True, profile=one))
+    path = sid + "/tasks/" + r.json()["id"] + "/resume"
+    assert wait_task(client, sid)["status"] == "failed"
+    llm.save_override(dict(base_url="https://example.invalid", api_key="key-B", model="B"))
+    two = client.get("connection").json()["active"]
+    assert client.post(path, json=dict(profile=two)).status_code == 409
+    assert client.post(path, json=dict(profile=two, transfer=True)).is_success
+    result = wait_task(client, sid)
+    assert result["status"] == "done" and result["model"] == "B"
+    assert calls == ["key-A", "key-B", "key-B"]
+
+
+def test_advice_resume_preserves_evidence(client, monkeypatch):
+    sid = "sessions/" + uuid4().hex
+    calls = []
+
+    def stub(url, payload, api_key, timeout=90):
+        question = json.loads(payload["messages"][1]["content"])
+        calls.append(question)
+        if len(calls) == 2:
+            raise RuntimeError("offline")
+        answer = dict(tools=["coverage"]) if len(calls) == 1 else dict(observation="演示数据", uncertainty="无真实行情")
+        return dict(choices=[dict(message=dict(content=json.dumps(answer)))])
+
+    monkeypatch.setattr(llm, "_post", stub)
+    llm.save_override(dict(base_url="https://example.invalid", api_key="fixture", model="demo-A"))
+    profile = client.get("connection").json()["active"]
+    client.post(sid + "/tasks", json=dict(job=job(), text="检查行情", use_model=True, profile=profile))
+    row = wait_task(client, sid)
+    assert row["status"] == "failed" and row["trace"][0]["tool"] == "coverage"
+    llm.save_override(dict(base_url="https://example.invalid", api_key="fixture2", model="demo-B"))
+    profile = client.get("connection").json()["active"]
+    assert client.post(sid + "/tasks/" + row["id"] + "/resume", json=dict(profile=profile, transfer=True)).is_success
+    resumed = wait_task(client, sid)
+    assert resumed["status"] == "done" and resumed["providers"] == ["demo-A", "demo-B"]
+    assert len(calls) == 3 and calls[-1]["evidence"] == row["trace"]

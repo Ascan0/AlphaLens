@@ -244,3 +244,138 @@
     padding: 18px;
   }
 }
+
+.lens .connection {
+  border-top: 1px solid #e4e9f4;
+  margin-top: 24px;
+  padding: 24px 0;
+}
+.lens .intel .profileLine {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  border: 1px solid #e3eaf7;
+  border-radius: 13px;
+  padding: 14px;
+  margin: 10px 0;
+}
+.lens .intel .profileLine.chosen {
+  background: #f2f7ff;
+  border-color: #aac4f4;
+}
+.lens .profileLine .tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.lens .intel .setupModel {
+  background: #f7f9fe;
+  padding: 18px;
+  margin: 18px 0;
+  border-radius: 16px;
+}
+.lens .agentSide {
+  width: min(496px, 100vw);
+  padding-top: 0;
+  overscroll-behavior: contain;
+}
+.lens .agentHeading {
+  position: sticky;
+  top: 0;
+  background: white;
+  z-index: 3;
+  padding: 17px 0;
+  border-bottom: 1px solid #e5ebf6;
+  margin-bottom: 12px;
+}
+.lens .agentProvider {
+  margin: 12px 0;
+}
+.lens .agentProvider select {
+  min-width: 0;
+  flex: 1;
+  max-width: 100%;
+  padding: 7px;
+  border: 1px solid #dce4f3;
+  border-radius: 8px;
+  font-size: 12px;
+  color: #29508b;
+  background: #f6f9ff;
+}
+.lens .agentSide .labTabs {
+  margin: 14px 0 0;
+  background: #f5f7fb;
+  border-radius: 12px;
+  padding: 3px;
+}
+.lens .agentSide .labTabs button {
+  flex: 1;
+}
+.lens .agentSide textarea {
+  margin: 12px 0 6px;
+  width: 100%;
+  border: 1px solid #d8e3f5;
+  border-radius: 14px;
+  min-height: 70px;
+  padding: 12px;
+  background: #fafbfe;
+  color: #132849;
+}
+.lens .agentResult {
+  border-top: 1px solid #e4e9f4;
+  margin: 18px 0;
+  padding-top: 15px;
+}
+.lens .agentResult progress {
+  width: 100%;
+  accent-color: #345ec7;
+}
+.lens .agentResult .gap {
+  background: #fff9eb;
+  border-left-color: #df8d2b;
+}
+.lens .archive {
+  max-height: 290px;
+  overflow: auto;
+  padding: 10px;
+  background: #f5f7fb;
+  border-radius: 14px;
+}
+.lens .archive button {
+  display: block;
+  margin: 4px 0;
+  width: 100%;
+  text-align: left;
+  white-space: normal;
+}
+.lens .pastTurns summary {
+  cursor: pointer;
+  padding: 8px;
+  color: #305281;
+  background: #f5f8fc;
+  border-radius: 10px;
+  margin: 5px 0;
+}
+.lens .agentSide .row {
+  gap: 6px;
+}
+.lens .agentSide .row button {
+  font-size: 13px;
+  padding: 6px 10px;
+}
+.lens .agentSide fieldset {
+  padding: 0;
+  margin: 0;
+  border: 0;
+}
+@media (max-width: 500px) {
+  .lens .agentSide {
+    padding: 0 14px 22px;
+  }
+  .lens .agentSide .row button {
+    font-size: 12px;
+    padding: 5px 7px;
+  }
+}

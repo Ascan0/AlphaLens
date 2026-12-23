@@ -11,10 +11,13 @@ import json
 import logging
 import os
 import re
-import tempfile
 import urllib.error
 import urllib.request
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
+
+from . import profiles
 
 logger = logging.getLogger(__name__)
 
@@ -46,39 +49,25 @@ def _parse_env(path: Path) -> dict[str, str]:
 
 
 # 运行时覆盖配置(设置 Tab 写入), 优先于 .env
-_OVERRIDE_FILE = _SA_ROOT / "data" / "llm_settings.json"
+_OVERRIDE_FILE = Path(os.getenv("ALPHALENS_SETTINGS", _SA_ROOT / "data" / "llm_settings.json"))
+_pinned = ContextVar("llm_connection", default=None)
 
 
-def _load_override() -> dict[str, str]:
+@contextmanager
+def pin(cfg, before=None, usage=None):
+    token = _pinned.set((cfg, before, usage))
     try:
-        if _OVERRIDE_FILE.exists():
-            data = json.loads(_OVERRIDE_FILE.read_text(encoding="utf-8"))
-            return {k: str(v).strip() for k, v in data.items() if v}
-    except Exception as e:  # pragma: no cover
-        logger.warning("读取运行时 LLM 配置失败: %s", e)
-    return {}
+        yield
+    finally:
+        _pinned.reset(token)
 
 
-def _save_override(cfg: dict[str, str]) -> None:
-    _OVERRIDE_FILE.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile("w", dir=_OVERRIDE_FILE.parent, delete=False, encoding="utf-8") as tmp:
-        json.dump(cfg, tmp, ensure_ascii=False)
-    os.replace(tmp.name, _OVERRIDE_FILE)
+def save_override(cfg):
+    profiles.add(_OVERRIDE_FILE, {k: (v or "").strip() for k, v in cfg.items()})
 
 
-def save_override(cfg: dict[str, str]) -> None:
-    """保存运行时 LLM 配置覆盖(设置 Tab 使用)。"""
-    clean = {k: (v or "").strip() for k, v in cfg.items()}
-    _save_override(clean)
-
-
-def clear_override() -> None:
-    """清除运行时覆盖, 恢复使用 .env 配置。"""
-    try:
-        if _OVERRIDE_FILE.exists():
-            _OVERRIDE_FILE.unlink()
-    except Exception as e:  # pragma: no cover
-        logger.warning("清除运行时 LLM 配置失败: %s", e)
+def clear_override():
+    profiles.choose(_OVERRIDE_FILE)
 
 
 def get_llm_config() -> dict[str, str]:
@@ -94,16 +83,14 @@ def get_llm_config() -> dict[str, str]:
         cfg["base_url"] = (os_env.get("LLM_BASE_URL") or cfg["base_url"]).rstrip("/")
         cfg["api_key"] = os_env.get("LLM_API_KEY") or cfg["api_key"]
         cfg["model"] = os_env.get("LLM_MODEL") or cfg["model"]
-    # 运行时覆盖优先(设置 Tab 保存的)
-    override = _load_override()
-    for k in ("base_url", "api_key", "model"):
-        if override.get(k):
-            cfg[k] = override[k].rstrip("/") if k == "base_url" else override[k]
+    override = profiles.active(_OVERRIDE_FILE)
+    cfg["profile"] = "environment"
+    cfg.update(override)
     return cfg
 
 
 def require_llm_config() -> dict[str, str]:
-    cfg = get_llm_config()
+    cfg = _pinned.get()[0] if _pinned.get() else get_llm_config()
     if not cfg["api_key"]:
         raise RuntimeError(
             "未找到 LLM_API_KEY: 请在项目根 .env (参考 .env.example) 里配置 LLM 凭证, 或用环境变量 LLM_API_KEY"
@@ -133,6 +120,17 @@ def _post(url: str, payload: dict, api_key: str, timeout: float = 90.0) -> dict:
         raise RuntimeError(f"LLM 服务返回错误 HTTP {e.code}") from e
 
 
+def payload_for(cfg, messages, temperature=0.1):
+    body = {"model": cfg["model"], "messages": messages}
+    if cfg["base_url"] in ("https://api.deepseek.com", "https://api.deepseek.com/v1"):
+        body.update(thinking={"type": "disabled"}, max_tokens=2048)
+    if not cfg["model"].lower().startswith(("gpt-5", "gpt-6", "o1", "o3", "o4", "claude-")):
+        body["temperature"] = temperature
+    if cfg["model"].startswith("claude-"):
+        body["max_tokens"] = 2048
+    return body
+
+
 def chat_raw(
     messages: list[dict],
     temperature: float = 0.2,
@@ -140,10 +138,15 @@ def chat_raw(
 ) -> str:
     """发送对话, 返回纯文本内容。"""
     cfg = require_llm_config()
-    payload: dict = {"model": cfg["model"], "messages": messages, "temperature": temperature}
+    pinned = _pinned.get()
+    if pinned and pinned[1]:
+        pinned[1]()
+    payload = payload_for(cfg, messages, temperature)
     if max_tokens:
         payload["max_tokens"] = max_tokens
     data = _post(f"{cfg['base_url']}/chat/completions", payload, cfg["api_key"])
+    if pinned and pinned[2]:
+        pinned[2](data.get("usage") or {})
     try:
         return data["choices"][0]["message"]["content"] or ""
     except (KeyError, IndexError, TypeError) as e:  # pragma: no cover

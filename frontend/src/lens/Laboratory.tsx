@@ -9,6 +9,13 @@ import {
 import { call, Strategy, Plan, Version, pct, download } from './types'
 import { labels } from './Sources'
 type Metric = { valid: number; picked: number; mean: number; hit: number }
+export type LabHint = {
+  options: Options
+  interval: number
+  count: number
+  objective: string
+  filtered: boolean
+}
 type Options = {
   algorithm: string
   auto: boolean
@@ -66,6 +73,7 @@ type Current = {
   history: number
 }
 export function Laboratory({
+  onHint,
   job,
   registry,
   refresh,
@@ -76,6 +84,7 @@ export function Laboratory({
   days,
   version,
 }: {
+  onHint: (hint: LabHint | undefined) => void
   job: Current
   registry: Registry
   refresh: () => Promise<Registry>
@@ -96,6 +105,26 @@ export function Laboratory({
     [k, count] = useState(job.strategy.count)
   const [copy, restore] = useState<Version>(),
     [view, show] = useState(selected ? 'models' : 'train')
+  useEffect(() => {
+    onHint(
+      view !== 'models' &&
+        opt.columns.length > 0 &&
+        horizon >= 2 &&
+        horizon <= 120 &&
+        Number.isInteger(horizon) &&
+        k >= 1 &&
+        k <= 50 &&
+        Number.isInteger(k)
+        ? {
+            options: opt,
+            interval: horizon,
+            count: k,
+            objective,
+            filtered: scope,
+          }
+        : undefined,
+    )
+  }, [view, opt, horizon, k, objective, scope, onHint])
   const active = registry.items.find((i) => i.state === 'running')
   const current =
     registry.items.find((i) => i.id === selected) ?? registry.items[0]
@@ -197,7 +226,14 @@ export function Laboratory({
           ['factors', '因子库'],
           ['models', '实验与模型 · ' + registry.items.length],
         ].map(([id, label]) => (
-          <button key={id} aria-pressed={view === id} onClick={() => show(id)}>
+          <button
+            key={id}
+            aria-pressed={view === id}
+            onClick={() => {
+              show(id)
+              if (id === 'models' && current) select(current.id)
+            }}
+          >
             {label}
           </button>
         ))}

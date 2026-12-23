@@ -59,6 +59,7 @@ data/scans.json
 # Runtime user data (privacy: LLM keys, paper-trading holdings, caches)
 # These are generated locally and MUST NOT be committed - git add . would otherwise leak them
 data/llm_settings.json
+data/.llm-*
 data/paper_portfolio.json
 data/cache/
 data/asset_snapshot.db

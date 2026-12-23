@@ -9,9 +9,10 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import Field
 
-from agent import llm
+from agent import llm, profiles
 from lens import assistant, lab
-from lens.engine import rank
+from lens.engine import cut, rank
+from lens.ledger import compare
 from lens.rules import Strict
 
 from .lens import Job, checked, guard, key, one, put, store
@@ -24,12 +25,30 @@ class Connection(Strict):
     model: str = Field(min_length=1, max_length=100)
     api_key: str = Field(default="", max_length=1000)
     save: bool = False
+    label: str = Field(default="", max_length=48)
+    profile: str | None = None
 
 
 @router.get("/connection")
 def connection():
     cfg = llm.get_llm_config()
-    return dict(base_url=cfg["base_url"], model=cfg["model"], configured=bool(cfg["api_key"]))
+    return dict(
+        base_url=cfg["base_url"],
+        model=cfg["model"],
+        configured=bool(cfg["api_key"]),
+        active=cfg["profile"],
+        profiles=profiles.public(llm._OVERRIDE_FILE),
+        storage="macOS 钥匙串" if profiles.KEYCHAIN else "本机权限受限的明文文件",
+    )
+
+
+@router.post("/connection/{uid}/{action}")
+def change_connection(uid: str, action: Literal["activate", "delete"]):
+    try:
+        profiles.choose(llm._OVERRIDE_FILE, uid, action == "delete")
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    return connection()
 
 
 @router.post("/connection")
@@ -45,14 +64,16 @@ def verify(req: Connection):
     except ValueError:
         raise HTTPException(422, "请选择 HTTPS 或本机 HTTP 接口，不要在地址中包含凭据或参数") from None
     cfg = llm.get_llm_config()
+    if not req.api_key and req.profile and req.profile != cfg["profile"]:
+        raise HTTPException(409, "当前配置已变更，请刷新后重试")
     secret = req.api_key or (cfg["api_key"] if url == cfg["base_url"] else "")
     if not secret:
         raise HTTPException(422, "首次连接或更换接口时请重新填写密钥")
     try:
         response = llm._post(
             url + "/chat/completions",
-            dict(
-                model=req.model, temperature=0.1, messages=[dict(role="user", content='只输出 JSON 对象 {"ok": true}')]
+            llm.payload_for(
+                dict(model=req.model, base_url=url), [dict(role="user", content='只输出 JSON 对象 {"ok": true}')]
             ),
             secret,
             timeout=20,
@@ -62,7 +83,10 @@ def verify(req: Connection):
     except Exception:
         raise HTTPException(422, "连接未通过，请检查模型名、地址、密钥和 JSON 回复能力。原设置未变。") from None
     if req.save:
-        llm.save_override(dict(base_url=url, model=req.model, api_key=secret))
+        try:
+            llm.save_override(dict(base_url=url, model=req.model, api_key=secret, label=req.label))
+        except Exception:
+            raise HTTPException(422, "已连接，但无法保存。请检查本机密钥存储权限。") from None
     return dict(saved=req.save)
 
 
@@ -202,7 +226,16 @@ def stop(uid: str):
     return dict(ok=True)
 
 
+class LabHint(Strict):
+    options: lab.Options
+    interval: int = Field(ge=2, le=120)
+    objective: Literal["positive", "median"]
+    count: int = Field(ge=1, le=50)
+    filtered: bool
+
+
 class Consult(Strict):
+    training: LabHint | None = None
     job: Job
     text: str = Field(min_length=1, max_length=1500)
     context: assistant.Context = Field(default_factory=assistant.Context)
@@ -213,8 +246,7 @@ class Consult(Strict):
     model_ref: str | None = None
 
 
-@router.post("/assistant")
-def consult(req: Consult):
+def prepare(req: Consult):
     job = req.job
     m, t = checked(job)
     context = dict(
@@ -227,17 +259,55 @@ def consult(req: Consult):
 
     def preview(strategy):
         ix, _, _, _, coverage, _ = rank(m, t, strategy, job.plan)
-        return f"可计算字段覆盖 {coverage[0]} 只，入选 {len(ix)} 只，仅作预览"
+        return f"可计算字段覆盖 {coverage[0]} 只，入选 {len(ix)} 只，仅作预览", bool(len(ix))
+
+    def diagnose(strategy):
+        _, _, _, funnel = cut(m, t, strategy)
+        return "按条件顺序累计通过数量 " + " → ".join(str(n) for n in funnel) + "。未自动更改阈值。"
+
+    def trial(strategy, stress=False):
+        p = job.plan
+        if stress:
+            p = p.model_copy(update={k: 2 * getattr(p, k) for k in ("fee", "floor", "slip", "tax")})
+        r = compare(m, t, strategy, p, job.history)
+        b = r["b"]
+        return (
+            f"共 {len(b['periods'])} 期，可评 {b['evaluated']} 笔，组合净收益 {b['net']:.2%}，"
+            f"基线 {r['a']['net']:.2%}，最大回撤 {b['drawdown']:.2%}。" + r["summary"],
+            bool(b["evaluated"]),
+        )
 
     def lab_info(_):
         message = f"观察日及以前有 {t + 1} 个交易日，持有期 {job.plan.interval} 日。训练仅使用到期标签。"
-        if req.model_ref:
+        if req.training:
+            info = req.training
+            opt = info.options
+            n = int((t + 1) * opt.split / 100)
+            samples = max(0, (t + 1 - n - 2) // info.interval)
+            algo = "逻辑回归" if opt.algorithm == "logistic" else "决策树"
+            objective = "成本后正收益" if info.objective == "positive" else "跑赢同期中位数"
+            names = "、".join(lab.NAMES[k] for k in opt.columns)
+            scope = "按规则筛选" if info.filtered else "全市场"
+            message = (
+                f"当前训练草案为{algo}，{scope}，目标为{info.interval}日{objective}，每期取{info.count}只。"
+                f"训练占比 {opt.split}%，预计最多 {samples} 个到期验证批次。候选因子为{names}。"
+                + ("仅在训练段自动选至多四项。" if opt.auto else "使用所选因子。")
+                + "未启动训练。"
+            )
+            if samples < 2:
+                return message + "验证期不足，请缩短周期或降低训练占比。", False
+        elif req.model_ref:
             with store() as db:
                 item = one(db, "experiment", req.model_ref)
             if item["job"]["source"] != job.source or item["job"]["asof"] > job.asof:
                 raise ValueError("实验市场或截止日不匹配")
             if item["state"] == "done":
                 result = item["result"]
+                artifact = result["artifact"]
+                factors = "、".join(lab.NAMES[k] for k in artifact["columns"])
+                message += f"实验采用 {artifact['interval']} 日周期，{artifact['samples']} 条样本，因子为{factors}。"
+                if item["job"]["snapshot"] != job.snapshot:
+                    message += "该实验使用不同的行情快照。"
                 message += f"实验 {item['id']} 从 {result['artifact']['valid_from']} 开始验证，命中率 {result['metrics']['hit']:.1%}，量比对照 {result['baseline']['hit']:.1%}。"
             else:
                 message += item["message"]
@@ -252,7 +322,7 @@ def consult(req: Consult):
                 "select body from records where id=? and kind='report'", ("report-" + req.version,)
             ).fetchone()
         if not row:
-            return "还没有回测报告，请先确认计划并回测"
+            return "还没有回测报告，请先确认计划并回测", False
         r = json.loads(row[0])["report"]
         return (
             f"策略净收益 {r['b']['net']:.2%}，基线 {r['a']['net']:.2%}，最大回撤 {r['b']['drawdown']:.2%}。"
@@ -262,6 +332,8 @@ def consult(req: Consult):
     def paper(_):
         with store() as db:
             a = one(db, "account", req.account)
+        if a["source"] != job.source or (req.version and a["version"] != req.version):
+            raise ValueError("模拟账户与当前策略或市场不符，请先打开对应版本")
         return f"{a['source']} · {a['date']} · {a['state']}，持仓 {len(a['positions'])} 只，待处理 {len(a['pending'])} 笔，最大回撤 {a['drawdown']:.2%}"
 
     tools = dict(
@@ -269,6 +341,9 @@ def consult(req: Consult):
             f"{job.source} · {job.asof} · 有效 {int(m.valid[t].sum())}/{len(m.codes)} 只，覆盖 {t + 1} 个交易日"
         ),
         preview=preview,
+        diagnose=diagnose,
+        trial=trial,
+        stress=lambda s: trial(s, True),
         lab=lab_info,
         cases=lambda s: (
             f"正例 {sum(c.like for c in s.cases)} 个，反例 {sum(not c.like for c in s.cases)} 个。选取连续 23 日有效窗口，禁止未来案例。"
@@ -278,11 +353,19 @@ def consult(req: Consult):
         tools["report"] = report
     if req.account:
         tools["paper"] = paper
+    return context, tools
+
+
+@router.post("/assistant")
+def consult(req: Consult):
+    context, tools = prepare(req)
+    job = req.job
     try:
         selected = []
         if req.context.scope != "independent":
             selected = assistant.select_memory(req.context, memories())
-        return assistant.run(req.text, job.strategy, selected, req.use_model, req.draft_only, context, tools)
+        with llm.pin(llm.get_llm_config() if req.use_model else {}):
+            return assistant.run(req.text, job.strategy, selected, req.use_model, req.draft_only, context, tools)
     except HTTPException:
         raise
     except Exception as exc:

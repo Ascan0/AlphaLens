@@ -3,9 +3,10 @@ import {
   MemoryControl,
   freshContext,
   Reading,
-  Connection,
+  resetSession,
 } from './Intelligence'
-import { Laboratory, Registry, Experiment } from './Laboratory'
+import { Connection } from './Connections'
+import { Laboratory, Registry, Experiment, LabHint } from './Laboratory'
 import './intelligence.css'
 import { Sources, labels } from './Sources'
 import { useEffect, useState } from 'react'
@@ -174,6 +175,7 @@ function Spark({ q }: { q: Quote }) {
 }
 export function Workspace({ open }: { open: (s: string) => void }) {
   const [context, setContext] = useState(freshContext)
+  const [hint, setHint] = useState<LabHint>()
   const [assistant, desk] = useState(false)
   const [suggestion, suggest] = useState('')
   const [registry, setRegistry] = useState<Registry>({
@@ -279,6 +281,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     toast('已保存在此浏览器的「我的策略」中')
   }
   async function loadDraft(v: Draft) {
+    resetSession()
     setContext(freshContext())
     suggest('')
     await loadData(v.source)
@@ -711,6 +714,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     if (!saved && (log.length || s.rules.length || s.cases.length || text))
       saveDraft()
     clear()
+    resetSession()
     show(-1)
   }
   const home = tab === -1
@@ -723,7 +727,10 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     { n: 3, icon: Wallet, label: '模拟盘' },
   ]
   const chooseVersion = (v: Version) =>
-    void lock('打开已保存的策略', () => restore(v))
+    void lock('打开已保存的策略', () => {
+      resetSession()
+      return restore(v)
+    })
   const start = (q: string, caption?: string) => {
     void lock('正在理解你的想法', () => propose(q, caption))
   }
@@ -911,11 +918,17 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     <div className="lens" aria-busy={!!busy}>
       {assistant && (
         <Assistant
+          training={tab === 7 ? hint : undefined}
+          reload={reload}
           job={{ ...job, name: job.name || '策略草稿', request: '' }}
           version={saved?.id}
           account={tab === 3 ? d?.id : undefined}
           modelRef={
-            tab === 7 ? selected || undefined : (s.experiment ?? undefined)
+            tab === 7
+              ? hint
+                ? undefined
+                : selected || undefined
+              : (s.experiment ?? undefined)
           }
           fields={fields}
           context={context}
@@ -1217,6 +1230,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
           )}
           {tab === 7 && (
             <Laboratory
+              onHint={setHint}
               job={job}
               version={saved?.id}
               days={ds.dates.indexOf(when) + 1}
