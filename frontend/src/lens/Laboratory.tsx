@@ -1,3 +1,4 @@
+import { Help } from './Explain'
 import { useEffect, useState } from 'react'
 import {
   ArrowRight,
@@ -337,7 +338,10 @@ export function Laboratory({
                 </button>
               )}
             </p>
-            <h3>算法与因子</h3>
+            <h3>
+              算法与因子
+              <Help label="训练与验证" />
+            </h3>
             <div className="formGrid">
               <label>
                 算法
@@ -587,7 +591,8 @@ export function Laboratory({
                   <details>
                     <summary>因子贡献与分期验证</summary>
                     <p>
-                      训练期平均 Rank IC ·{' '}
+                      训练期平均 Rank IC
+                      <Help label="Rank IC" /> ·{' '}
                       {result.artifact.weights ? '标准化系数' : '树的重要性'}
                     </p>
                     {current.options.columns.map((c, i) => {

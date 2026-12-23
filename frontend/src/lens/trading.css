@@ -1,0 +1,227 @@
+.lens button.why {
+  border: none !important;
+  border-radius: 50%;
+  width: 22px;
+  height: 22px;
+  min-width: 22px;
+  margin: 0 2px;
+  padding: 3px !important;
+  display: inline-flex;
+  vertical-align: middle;
+  background: transparent;
+  color: #7690ac;
+}
+.lens button.why:hover {
+  background: #e1ebfe;
+  color: #3158b3;
+}
+.lens button.why .lucide {
+  width: 15px;
+  height: 15px;
+}
+.lens dialog.stockSheet,
+.lens dialog.whyBox {
+  margin: auto;
+  border: 1px solid #d9e3ef;
+  box-shadow: 0 18px 90px #1d335833;
+  border-radius: 21px;
+  background: white;
+  color: var(--ink);
+  width: min(885px, 96vw);
+  max-width: 96vw;
+  padding: 24px;
+  max-height: 91dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.lens dialog.stockSheet::backdrop,
+.lens dialog.whyBox::backdrop {
+  background: #13253b54;
+  backdrop-filter: blur(4px);
+}
+.lens dialog.whyBox {
+  width: min(450px, 92vw);
+  padding: 0;
+  white-space: normal;
+  text-align: left;
+  font-weight: 400;
+  font-size: 14px;
+}
+.lens .whyBox > div {
+  padding: 20px;
+}
+.lens .whyBox p {
+  white-space: pre-wrap;
+  line-height: 1.85;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.lens .stockSheet h2,
+.lens .practiceStart h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 20px;
+}
+.lens .stockSheet .candles {
+  height: 374px;
+  min-width: 0;
+  margin: 15px 0 8px;
+}
+.lens .stockSheet .row {
+  margin-top: 10px;
+}
+.lens .stockSheet .row button {
+  font-size: 13px;
+  padding: 6px 10px;
+}
+.lens .stockEvidence,
+.lens .pickCard,
+.lens .practiceForm,
+.lens .ticket {
+  border: 1px solid #dde6f4;
+  background: #fbfcff;
+  border-radius: 17px;
+  padding: 17px;
+  margin: 14px 0;
+  min-width: 0;
+}
+.lens .stockEvidence h3,
+.lens .pickCard h3,
+.lens .practiceForm h3 {
+  margin: 0;
+}
+.lens .pickCard {
+  background: #fff;
+  box-shadow: 0 6px 22px #24487d08;
+}
+.lens .pickCard .row {
+  margin: 10px 0;
+  gap: 8px;
+}
+.lens .pickCard .rulePills label {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  color: #3d587a;
+  padding: 6px 9px;
+  background: #f3f7fd;
+  border-radius: 9px;
+}
+.lens .pickCard .rulePills input[type='number'] {
+  width: 76px;
+  color: #162c48;
+  padding: 4px 7px;
+}
+.lens .pickCard select {
+  display: inline-block !important;
+  width: auto !important;
+  max-width: 100%;
+  padding: 6px 8px !important;
+  margin: 0 !important;
+  font-size: 13px;
+}
+.lens .pickCard .shortlist {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+}
+.lens .pickCard .shortlist button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px;
+  background: #f9fbff;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.lens .pickCard .shortlist button small {
+  margin: 0;
+  font-size: 12px;
+}
+.lens .manualDesk {
+  margin-top: 20px;
+}
+.lens .manualDesk .controlDay {
+  margin: 18px 0;
+}
+.lens .manualDesk .ticket {
+  padding: 19px;
+  background: linear-gradient(150deg, #f5f9ff, #fafbfd);
+}
+.lens .manualDesk .ticket .settings,
+.lens .practiceForm .settings {
+  margin: 14px 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(168px, 100%), 1fr));
+}
+.lens .manualDesk .ticket .spread:last-child {
+  margin-bottom: 0;
+}
+.lens .practiceForm .settings input,
+.lens .manualDesk .ticket .settings input {
+  width: 100%;
+}
+.lens .manualDesk .labTabs {
+  margin-top: 16px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.lens .manualDesk .labTabs button {
+  padding: 7px 12px;
+}
+.lens .manualDesk .order {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.lens .manualDesk .metrics b {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .lens dialog.stockSheet {
+    padding: 14px;
+  }
+  .lens .stockSheet .candles {
+    height: 318px;
+  }
+  .lens .stockSheet .row {
+    gap: 5px;
+  }
+  .lens .stockSheet .row button {
+    font-size: 12px;
+    padding: 5px 6px;
+  }
+  .lens .manualDesk .ticket,
+  .lens .practiceForm,
+  .lens .pickCard {
+    padding: 12px;
+  }
+  .lens .manualDesk .labTabs button {
+    padding: 5px 7px;
+    font-size: 13px;
+  }
+  .lens .manualDesk .metrics b {
+    font-size: 15px;
+  }
+  .lens .manualDesk .ticket .settings,
+  .lens .practiceForm .settings {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .lens .pickCard .shortlist {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .lens .ticket .spread,
+  .lens .practiceForm .spread,
+  .lens .manualDesk .row {
+    gap: 6px;
+  }
+  .lens .pickCard .row button,
+  .lens .manualDesk button {
+    font-size: 13px;
+    padding: 6px 9px;
+  }
+}

@@ -62,6 +62,10 @@ export type Scan = {
   total: number
 }
 export type Order = {
+  kind?: string
+  price_limit?: number
+  reserve?: number
+  costs?: number
   code: string
   side: string
   shares: number
@@ -74,6 +78,8 @@ export type Order = {
 }
 export type Curve = [string, number][]
 export type Account = {
+  plan?: Plan
+  standalone?: boolean
   id: string
   version: string
   next_version?: string
@@ -90,6 +96,7 @@ export type Account = {
   date: string
   drawdown: number
   cash: number
+  closed?: { code: string; sell_date: string; profit: number; shares: number }[]
   positions: Record<string, { shares: number; buy_price: number }>
   pending: Order[]
   events: Order[]

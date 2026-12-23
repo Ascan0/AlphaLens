@@ -335,8 +335,15 @@ def prepare(req: Consult):
     def paper(_):
         with store() as db:
             a = one(db, "account", req.account)
-        if a["source"] != job.source or (req.version and a["version"] != req.version):
+        if not a.get("standalone") and (a["source"] != job.source or (req.version and a["version"] != req.version)):
             raise ValueError("模拟账户与当前策略或市场不符，请先打开对应版本")
+        if a.get("standalone"):
+            nav = a["curve"][-1][1]
+            return (
+                f"独立日线练习，仅按账户日期解读 · {a['source']} · {a['date']} · {a['state']}，"
+                f"持仓 {len(a['positions'])} 只，待处理 {len(a['pending'])} 笔，已成交 {sum(bool(o.get('filled')) for o in a['events'])} 笔，"
+                f"净收益 {nav / a['plan']['cash'] - 1:.2%}，最大回撤 {a['drawdown']:.2%}"
+            )
         return f"{a['source']} · {a['date']} · {a['state']}，持仓 {len(a['positions'])} 只，待处理 {len(a['pending'])} 笔，最大回撤 {a['drawdown']:.2%}"
 
     tools = dict(

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 import { BookOpen, FlaskConical, GitBranch } from 'lucide-react'
 import { Rule, pct } from './types'
 import { explain } from './phrasing'
@@ -114,11 +114,13 @@ export function StudyView({
   fields,
   choose,
   research,
+  quick,
 }: {
   data: Study
   fields: Record<string, string>
   choose?: (o: Option, train: boolean) => void
   research?: () => void
+  quick?: (o: Option) => ReactNode
 }) {
   const { spec, paths, review } = data
   const [idx, set] = useState(0)
@@ -282,6 +284,7 @@ export function StudyView({
                 {x}
               </p>
             ))}
+            {!option.issues.length && quick?.(option)}
             {choose && !option.issues.length && (
               <div className="row">
                 <button

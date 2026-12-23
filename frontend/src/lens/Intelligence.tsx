@@ -1,3 +1,4 @@
+import { PickCard } from './PickCard'
 import { StudyView, Study, Reference, References, Option } from './Study'
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 import {
@@ -707,6 +708,21 @@ export function Conversation({
         {a?.study && (
           <StudyView
             data={a.study}
+            quick={
+              here && !locked && r.status === 'done'
+                ? (o) => (
+                    <PickCard
+                      key={r.id + o.id}
+                      fields={fields}
+                      title={'方案 ' + o.id + ' · ' + o.name}
+                      job={job}
+                      join="all"
+                      rules={o.rules}
+                      text={r.text}
+                    />
+                  )
+                : undefined
+            }
             research={
               now && same && !a.study.full
                 ? () => {
@@ -742,7 +758,7 @@ export function Conversation({
           </p>
         )}
         {a?.knowledge && <References items={a.knowledge} />}
-        {a?.study ? (
+        {a?.study || (draft?.rules.length && !draft.unresolved.length) ? (
           <details className="studyTrail">
             <summary>查看协作过程 · {r.trace.length} 步</summary>
             {r.trace.map((x) => (
@@ -768,10 +784,30 @@ export function Conversation({
         )}
         {draft && (
           <>
-            <h3>条件草案 · {draft.join === 'all' ? '全部满足' : '任一满足'}</h3>
-            {draft.rules.map((rule, i) => (
-              <p key={i}>{explain(rule, fields)}</p>
-            ))}
+            {here &&
+            r.status === 'done' &&
+            draft.rules.length > 0 &&
+            !draft.unresolved.length ? (
+              <PickCard
+                key={r.id}
+                fields={fields}
+                title={r.text.slice(0, 24)}
+                job={job}
+                join={draft.join}
+                rules={draft.rules}
+                text={r.text}
+              />
+            ) : (
+              <>
+                {' '}
+                <h3>
+                  条件草案 · {draft.join === 'all' ? '全部满足' : '任一满足'}
+                </h3>
+                {draft.rules.map((rule, i) => (
+                  <p key={i}>{explain(rule, fields)}</p>
+                ))}
+              </>
+            )}
             {draft.notes.map((x, i) => (
               <p key={i} className="muted">
                 {x}
@@ -784,7 +820,7 @@ export function Conversation({
             ))}
             {same ? (
               <button
-                className="primary"
+                className="plain"
                 onClick={() => {
                   if (
                     (!here ||
@@ -1030,7 +1066,7 @@ export function Conversation({
             onChange={(e) => select(e.target.value)}
           >
             <option value="ask">问答</option>
-            <option value="assist">协作</option>
+            <option value="assist">选股</option>
             <option value="research">研究</option>
           </select>
           <button

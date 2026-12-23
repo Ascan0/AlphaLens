@@ -5,6 +5,7 @@ import numpy as np
 from web.paper_trading import PaperPortfolio
 
 from .engine import outcome, rank, tradable
+from .execution import cross_order
 
 
 class Ledger(PaperPortfolio):
@@ -71,7 +72,10 @@ class Ledger(PaperPortfolio):
             if not checks[buy][idx]:
                 result["status"] = "停牌、无报价或触及限价"
                 continue
-            price = float(m.data["open"][t, idx]) * (1 + (p.slip if buy else -p.slip) / 10000)
+            price = cross_order(o, float(m.data["open"][t, idx]), p.slip)
+            if price is None:
+                result["status"] = "开盘未达限价，已失效" if o["kind"] == "limit" else "开盘未触发，已失效"
+                continue
             size = o["shares"]
             lot = int(m.lots[idx])
             if size % lot:

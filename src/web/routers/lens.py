@@ -1,7 +1,9 @@
 """Loopback-only strategy lab. All state changes require an explicit POST."""
 
 import json
+import math
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -17,7 +19,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import Field
 
 from agent.llm import get_llm_config
+from lens.broad import bar_frame, request_days
 from lens.engine import rank, scan
+from lens.execution import calculate_pnl, manual_order, quote_ticket
 from lens.feed_sync import LABELS, ROOT, folder, summary
 from lens.ledger import Ledger, compare, fresh, reconcile, research, step
 from lens.market import market
@@ -175,10 +179,36 @@ def checked(job):
 def preview(job: Job):
     m, t = checked(job)
     try:
-        ix, _, _, _, counts, _ = rank(m, t, job.strategy, job.plan)
+        evidence = {}
+        ix, scores, values, masks, counts, _ = rank(m, t, job.strategy, job.plan, evidence=evidence)
         if not counts[0]:
             raise ValueError("没有完整样本，请核对观察日和数据")
-        return dict(codes=[m.codes[i] for i in ix], coverage=counts[0])
+        return dict(
+            codes=[m.codes[i] for i in ix],
+            coverage=counts[0],
+            top=[
+                dict(
+                    code=m.codes[i],
+                    name=m.names.get(m.codes[i]),
+                    score=float(scores[i]),
+                    price=float(m.prices[t, i]),
+                    values=[float(v[i]) if math.isfinite(v[i]) else None for v in values],
+                    failed=[j for j, mask in enumerate(masks) if not mask[i]],
+                    curve=[],
+                    case=dict(
+                        positive=float(evidence["positive"][i]),
+                        penalty=float(evidence["penalty"][i]),
+                        closest=[x.code for x in job.strategy.cases if x.like][evidence["closest"][i]],
+                        counter=[x.code for x in job.strategy.cases if not x.like][evidence["counter"][i]]
+                        if "counter" in evidence
+                        else "",
+                    )
+                    if job.strategy.cases
+                    else None,
+                )
+                for i in ix[: min(job.strategy.count, 8)]
+            ],
+        )
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
 
@@ -299,13 +329,155 @@ def start(req: Start):
     return data
 
 
+class Practice(Strict):
+    source: Source
+    asof: str
+    snapshot: str
+    nonce: uuid.UUID
+    confirmed: Literal[True]
+    name: str = Field(min_length=1, max_length=50)
+    plan: TradePlan
+
+
+@router.post("/practice")
+def practice(req: Practice):
+    m = panel(req.source)
+    if not req.name.strip() or m.sid != req.snapshot or req.asof not in m.dates[: latest(m) + 1]:
+        raise HTTPException(422, "请检查账户名、行情快照及起始日期")
+    uid = f"manual-{req.nonce}"
+    with store() as db:
+        if db.execute("SELECT 1 FROM records WHERE id=? AND kind='account'", (uid,)).fetchone():
+            return one(db, "account", uid)
+        data = fresh(m, m.point(req.asof), req.plan)
+        data.update(
+            id=uid,
+            version="",
+            mode="manual",
+            standalone=True,
+            plan=req.plan.model_dump(),
+            source=req.source,
+            name=req.name.strip(),
+            rev=0,
+            daily=False,
+        )
+        put(db, "account", data)
+        return data
+
+
+def account_config(db, d):
+    if d.get("standalone"):
+        return dict(strategy={}, plan=d["plan"])
+    return one(db, "version", d["version"])
+
+
+@router.get("/practice/{uid}")
+def portfolio(uid: str, code: str = ""):
+    with store() as db:
+        d = one(db, "account", uid)
+        p = TradePlan.model_validate(account_config(db, d)["plan"])
+    m = panel(d["source"])
+    try:
+        positions = []
+        for ticker, position in d["positions"].items():
+            row = quote_ticket(d, m, p, ticker)
+            value = row["price"] * row["shares"]
+            positions.append(
+                dict(
+                    **row, value=round(value, 2), cost=position["buy_price"], pnl=calculate_pnl(position, row["price"])
+                )
+            )
+        ticket = quote_ticket(d, m, p, code) if code else None
+        t = m.point(d["date"])
+        return dict(rev=d["rev"], positions=positions, ticket=ticket, remaining=len(m.dates) - 1 - t)
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.get("/stock")
+def stock(source: Source, code: str, day: str = "", account: str = ""):
+    m = panel(source)
+    end = latest(m)
+    if account:
+        with store() as db:
+            d = one(db, "account", account)
+        if d["source"] != source or d["date"] not in m.dates:
+            raise HTTPException(422, "请核对账户行情")
+        end = m.point(d["date"])
+    if code not in m.index or (day and day not in m.dates[: end + 1]):
+        raise HTTPException(422, "请核对股票代码和日期范围")
+    if day:
+        end = m.point(day)
+    i = m.index[code]
+    bars = [
+        dict(date=m.at(t), **{k: float(m.data[k][t, i]) for k in ("open", "high", "low", "close", "volume")})
+        for t in range(end + 1)
+        if m.valid[t, i] and all(math.isfinite(m.data[k][t, i]) for k in ("open", "high", "low", "close", "volume"))
+    ]
+    if not bars:
+        raise HTTPException(422, "所选日期前未找到有效行情")
+    with store() as db:
+        row = db.execute("SELECT body FROM records WHERE kind='chart' AND id=?", (f"chart-{source}-{code}",)).fetchone()
+    if row:
+        bars = [x for x in json.loads(row[0])["bars"] if x["date"] < bars[0]["date"]] + bars
+    extra = {
+        k: float(m.data[k][end, i])
+        for k in ("pe", "cap", "roe", "turnover_rate", "rsi")
+        if k in m.data and math.isfinite(m.data[k][end, i])
+    }
+    return dict(
+        code=code, name=m.names.get(code), asof=m.at(end), snapshot=m.sid, lot=int(m.lots[i]), extra=extra, bars=bars
+    )
+
+
+class Earlier(Strict):
+    source: Literal["cn", "hk", "hs300", "ashare", "tushare"]
+    code: str = Field(pattern=r"^[0-9]{5,6}$")
+    day: str
+    confirmed: Literal[True]
+
+
+@router.post("/stock/earlier")
+def earlier(req: Earlier):
+    source, code = req.source, req.code
+    detail = stock(source, code, req.day)
+    if source == "hk" and len(code) == 5:
+        symbol = "hk" + code
+    elif source != "hk" and re.fullmatch(r"(?:60|68|00|30|92)\d{4}", code):
+        symbol = ("sh" if code.startswith("6") else "bj" if code.startswith("92") else "sz") + code
+    else:
+        raise HTTPException(422, "该股票暂不支持补充历史")
+    first = detail["bars"][0]["date"]
+    try:
+        raw, _ = request_days(symbol, first, 500)
+        dates = {str(r[0]) for r in raw if datetime.strptime(str(r[0]), "%Y-%m-%d").date().isoformat() < first}
+        values = bar_frame(symbol, {"bars": [[*r[:6], None] for r in raw], "snapshots": {}}, dates)
+        new = {
+            day: dict(date=day, open=o, close=c, high=h, low=l, volume=v)
+            for day, _, o, c, h, l, v, *_ in values
+            if all(math.isfinite(x) for x in (o, c, h, l, v))
+        }
+    except (ValueError, TypeError, KeyError, IndexError, OSError, OverflowError):
+        raise HTTPException(502, "历史行情源暂不可用，原有数据已保留") from None
+    if not new:
+        raise HTTPException(422, "数据源没有返回更早的有效记录")
+    uid = f"chart-{source}-{code}"
+    with store() as db:
+        row = db.execute("SELECT body FROM records WHERE kind='chart' AND id=?", (uid,)).fetchone()
+        if row:
+            new.update({x["date"]: x for x in json.loads(row[0])["bars"]})
+        put(db, "chart", dict(id=uid, bars=[new[k] for k in sorted(new)]))
+    return stock(source, code, req.day)
+
+
 class Action(Strict):
     id: str
     rev: int
-    action: Literal["approve", "reject", "step", "pause", "resume", "stop", "order", "mark"]
+    action: Literal["approve", "reject", "step", "pause", "resume", "stop", "order", "mark", "cancel"]
     codes: list[str] = Field(default_factory=list, max_length=50)
     side: Literal["buy", "sell"] = "buy"
     shares: int = Field(default=100, ge=1, le=10000000)
+    kind: Literal["market", "limit", "stop"] = "market"
+    price_limit: float | None = Field(default=None, gt=0, le=10000000, allow_inf_nan=False)
 
 
 def mutate(d, r, m, p, s):
@@ -322,7 +494,7 @@ def mutate(d, r, m, p, s):
     if action == "resume" and d["state"] == "paused":
         if d.get("audit_error"):
             raise ValueError("账目未核平，请先核对成交明细并修复账本")
-        if m.source != "demo":
+        if m.source != "demo" and not d.get("standalone"):
             if not in_window(m.at(latest(m))):
                 raise ValueError("请在最新行情收盘后恢复")
             d["date"] = m.at(latest(m))
@@ -377,24 +549,22 @@ def mutate(d, r, m, p, s):
         if not reconcile(d, p.cash) or (mirror and not reconcile(mirror, p.cash)):
             d.update(state="paused", audit_error=True)
         return
-    if m.source != "demo" and (latest(m) != t or not in_window(d["date"])):
+    if not d.get("standalone") and m.source != "demo" and (latest(m) != t or not in_window(d["date"])):
         raise ValueError("该批次已过审批时间，请先同步交易日")
-    if action in ("approve", "reject"):
+    if action == "cancel":
+        revoked = [o for o in d["pending"] if o["code"] in r.codes]
+        if not revoked:
+            raise ValueError("找不到待撤委托")
+        d["events"].extend(dict(o, date=d["date"], status="已撤单", filled=0) for o in revoked)
+        d["pending"] = [o for o in d["pending"] if o not in revoked]
+    elif action in ("approve", "reject") and d["mode"] != "manual":
         for order in d["pending"]:
             if order["code"] in r.codes:
                 order["status"] = "pending" if action == "approve" else "rejected"
     elif action == "order" and d["mode"] == "manual":
         if len(r.codes) != 1 or r.codes[0] not in m.index:
             raise ValueError("请选择一只有效股票")
-        code = r.codes[0]
-        lot = int(m.lots[m.index[code]])
-        if r.shares % lot:
-            raise ValueError(f"请按每手 {lot} 股的整数倍下单")
-        if any(o["code"] == code for o in d["pending"]):
-            raise ValueError("该标的已有委托")
-        if r.side == "sell" and d["positions"].get(code, {}).get("shares", 0) < r.shares:
-            raise ValueError("可卖持仓不足")
-        d["pending"].append(dict(side=r.side, code=code, shares=r.shares, signal=d["date"], status="pending"))
+        d["pending"].append(manual_order(d, m, p, r, r.codes[0]))
     else:
         raise ValueError("无效操作")
 
@@ -405,7 +575,7 @@ def act(r: Action):
         d = one(db, "account", r.id)
         if d["rev"] != r.rev:
             raise HTTPException(409, "账户已变化，请刷新")
-        v = one(db, "version", d["version"])
+        v = account_config(db, d)
         try:
             m = panel(d["source"]) if r.action not in ("pause", "stop") else None
             plan = TradePlan.model_validate(v["plan"])

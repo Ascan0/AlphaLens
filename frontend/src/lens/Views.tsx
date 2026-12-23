@@ -1,9 +1,9 @@
 import { labels } from './Sources'
-import { useState, useEffect } from 'react'
+import { useContext } from 'react'
+import { Help } from './Explain'
+import { WorkActions } from './Stock'
 import {
   Account,
-  call,
-  Dataset,
   Curve,
   Order,
   Report,
@@ -147,7 +147,10 @@ export function Results({
                 '兑现比例',
                 '可评 / 入选',
               ].map((s) => (
-                <th key={s}>{s}</th>
+                <th key={s}>
+                  {s}
+                  <Help label={s} />
+                </th>
               ))}
             </tr>
           </thead>
@@ -221,36 +224,16 @@ export const modes: Record<string, string> = {
 }
 export function Paper({
   account: d,
-  lots,
   version: v,
   action,
   disabled,
 }: {
   account: Account
-  lots?: Record<string, number>
   version: Version
   action: (v: object) => void
   disabled: boolean
 }) {
-  const [code, setCode] = useState(''),
-    [shares, setShares] = useState(100)
-  const [otherLots, setOtherLots] = useState<Dataset['lots']>()
-  useEffect(() => {
-    if (d.source !== 'hk' || d.mode !== 'manual' || lots) return
-    let active = true
-    void call<Dataset>('data?source=hk')
-      .then((data) => {
-        if (active) setOtherLots(data.lots)
-      })
-      .catch(() => {
-        if (active) setOtherLots({})
-      })
-    return () => {
-      active = false
-    }
-  }, [d.source, d.mode, lots])
-  const boardLots = lots ?? otherLots
-  const lot = d.source === 'hk' ? boardLots?.[code] : 100
+  const actions = useContext(WorkActions)
   const active = d.state === 'active'
   const nav = d.curve[d.curve.length - 1][1]
   const closed = d.events.filter((e) => e.filled).length
@@ -276,10 +259,14 @@ export function Paper({
           账面现金<b>{money(d.cash)}</b>
         </div>
         <div>
-          净收益<b>{pct(nav / v.plan.cash - 1)}</b>
+          净收益
+          <Help label="净收益" />
+          <b>{pct(nav / v.plan.cash - 1)}</b>
         </div>
         <div>
-          最大回撤<b>{pct(d.drawdown)}</b>
+          最大回撤
+          <Help label="最大回撤" />
+          <b>{pct(d.drawdown)}</b>
         </div>
       </div>
       {d.audit_error && (
@@ -334,40 +321,6 @@ export function Paper({
             </button>
           </div>
         )}
-        {active && d.mode === 'manual' && (
-          <div className="row">
-            <input
-              style={{ width: 115 }}
-              placeholder="股票代码"
-              value={code}
-              onChange={(e) => {
-                setCode(e.target.value)
-                if (boardLots?.[e.target.value])
-                  setShares(boardLots[e.target.value])
-              }}
-            />
-            <input
-              style={{ width: 100 }}
-              type="number"
-              aria-label="委托股数"
-              step={lot ?? 1}
-              min={lot ?? 1}
-              value={shares}
-              onChange={(e) => setShares(+e.target.value)}
-            />
-            {lot && <span className="muted">每手 {lot} 股</span>}
-            {['buy', 'sell'].map((side) => (
-              <button
-                key={side}
-                onClick={() =>
-                  action({ action: 'order', codes: [code], side, shares })
-                }
-              >
-                {side === 'buy' ? '模拟买入' : '模拟卖出'}
-              </button>
-            ))}
-          </div>
-        )}
         <h3>下一开盘委托 · {d.pending.length}</h3>
         {d.pending.length > 0 && (
           <p className="muted">
@@ -376,7 +329,13 @@ export function Paper({
         )}
         {d.pending.map((o) => (
           <div className="order" key={o.code}>
-            <strong>{o.code}</strong>
+            <button
+              onClick={() =>
+                actions?.open({ source: d.source, account: d.id, code: o.code })
+              }
+            >
+              {o.code}
+            </button>
             <span>
               {o.side === 'buy' ? '买入' : '卖出'} {o.shares} 股
             </span>
@@ -407,7 +366,13 @@ export function Paper({
       <h3>当前持仓 · {Object.keys(d.positions).length}</h3>
       {Object.entries(d.positions).map(([k, p]) => (
         <div className="spread" key={k}>
-          <b>{k}</b>
+          <button
+            onClick={() =>
+              actions?.open({ source: d.source, account: d.id, code: k })
+            }
+          >
+            {k}
+          </button>
           <span>{p.shares} 股</span>
           <span>买入均价 {p.buy_price.toFixed(2)}</span>
         </div>
@@ -435,6 +400,7 @@ export function SignalResults({ v }: { v: Signals }) {
         ).map(([k, n]) => (
           <div key={k}>
             {k}
+            <Help label={k} />
             <b>{pct(n)}</b>
           </div>
         ))}

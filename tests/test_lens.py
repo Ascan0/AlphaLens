@@ -344,3 +344,97 @@ def test_shadow_switch_and_audit(panel, client):
     frozen = push(client, c, "step").json()
     assert frozen["state"] == "paused" and frozen["audit_error"]
     assert push(client, frozen, "resume").status_code == 422
+
+
+def practice_account(client, panel):
+    req = dict(
+        source="demo",
+        snapshot=panel.sid,
+        asof=panel.at(430),
+        nonce=str(uuid4()),
+        confirmed=True,
+        name="独立练习",
+        plan=TradePlan().model_dump(),
+    )
+    path = "/api/lens/practice"
+    assert client.post(path, json=dict(req, confirmed=False)).status_code == 422
+    assert client.post(path, json=dict(req, asof=panel.at(431))).status_code == 422
+    result = client.post(path, json=req).json()
+    assert result["id"] == client.post(path, json=req).json()["id"]
+    assert not client.get("/api/lens/library").json()["versions"]
+    return result
+
+
+def test_practice_order_and_cash(client, panel):
+    a = practice_account(client, panel)
+    codes = ["D064"]
+
+    def book():
+        return client.get("/api/lens/practice/" + a["id"], params={"code": codes[0]}).json()
+
+    assert push(client, a, "order", codes=codes, shares=10).status_code == 422
+    assert push(client, a, "order", codes=codes, shares=10000000).status_code == 422
+    assert push(client, a, "order", codes=codes, kind="limit").status_code == 422
+    b = push(client, a, "order", codes=codes, shares=100).json()
+    assert book()["ticket"]["available"] < a["cash"] and not b["positions"]
+    assert push(client, b, "order", codes=codes).status_code == 422
+    c = push(client, b, "cancel", codes=codes).json()
+    assert book()["ticket"]["available"] == a["cash"] and not c["pending"]
+    assert push(client, b, "cancel", codes=codes).status_code == 409
+    d = push(client, c, "order", codes=codes, kind="limit", price_limit=60).json()
+    e = push(client, d, "step").json()
+    assert e["events"][-1]["price"] == panel.data["open"][431, panel.index[codes[0]]]
+    position = book()["positions"][0]
+    assert position["shares"] == 100 and position["pnl"] == pytest.approx(e["curve"][-1][1] - 100000, abs=0.02)
+    assert push(client, e, "order", codes=codes, side="sell", shares=200).status_code == 422
+    f = push(client, e, "order", codes=codes, side="sell", kind="stop", price_limit=100).json()
+    g = push(client, f, "step").json()
+    assert not g["positions"] and g["closed"][0]["profit"] == pytest.approx(g["cash"] - 100000, abs=0.02)
+    assert g["state"] == "active" and not g["pending"]
+
+
+@pytest.mark.parametrize(("kind", "price"), [("limit", 1), ("stop", 100)])
+def test_unmatched_order_expires(client, panel, kind, price):
+    d = practice_account(client, panel)
+    ordered = push(client, d, "order", codes=["D064"], kind=kind, price_limit=price).json()
+    next_day = push(client, ordered, "step").json()
+    assert not next_day["pending"] and not next_day["positions"]
+    assert "失效" in next_day["events"][-1]["status"] and next_day["cash"] == d["cash"]
+
+
+def test_stock_chart_boundaries_and_preview(client, panel):
+    base = "/api/lens/"
+    path = base + "stock?source=demo&code=D001"
+    assert len(client.get(path).json()["bars"]) == 431
+    assert client.get(path + "&day=" + panel.at(431)).status_code == 422
+    d = push(client, practice_account(client, panel), "step").json()
+    assert client.get(path + "&account=" + d["id"]).json()["bars"][-1]["date"] == panel.at(431)
+    result = client.post(base + "preview", json=job(panel)).json()
+    saved = client.post(base + "screen", json=job(panel)).json()["result"]
+    for item, full in zip(result["top"], saved["matches"][:8], strict=True):
+        assert item["code"] == full["code"]
+        assert item["score"] == pytest.approx(full["score"], abs=1e-6)
+        assert item["values"] == pytest.approx(full["values"], abs=1e-6)
+
+
+def test_earlier_history_is_opt_in_and_chart_only(client, monkeypatch):
+    df = sample()
+    m = Market(df[df.code == "D001"].assign(code="600001"), "cn")
+    monkeypatch.setattr(lens, "panel", lambda _: m)
+    calls = []
+
+    def fetch(symbol, day, count):
+        calls.append((symbol, day, count))
+        return [["2023-12-29", 7, 8, 9, 5, 100], [m.at(5), 7, 8, 9, 5, 100], ["2023-12-28", 7, 8, 5, 9, 100]], {}
+
+    monkeypatch.setattr(lens, "request_days", fetch)
+    base = "/api/lens/stock"
+    args = dict(source="cn", code="600001", day=m.at(50))
+    assert len(client.get(base, params=args).json()["bars"]) == 51
+    assert client.post(base + "/earlier", json=args).status_code == 422
+    assert not calls
+    result = client.post(base + "/earlier", json=dict(args, confirmed=True)).json()
+    assert calls == [("sh600001", m.at(0), 500)]
+    assert len(result["bars"]) == 52 and result["bars"][0]["date"] == "2023-12-29"
+    assert client.get(base, params=args).json() == result
+    assert m.at(0) != "2023-12-29" and result["snapshot"] == m.sid

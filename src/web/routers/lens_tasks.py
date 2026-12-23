@@ -117,6 +117,8 @@ def _authorized(req, db=None):
         raise HTTPException(422, str(exc)) from None
     # A changed/deleted preference invalidates derived context, even with the same ID.
     material = [req.context.model_dump(), selected, req.job.source, req.job.asof, req.job.snapshot]
+    if req.account:
+        material.append(req.account)
     if req.project_id:
         material.extend([req.project_id, files])
     stamp = hashlib.sha256(json.dumps(material, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
