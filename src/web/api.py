@@ -101,6 +101,14 @@ async def lifespan(app: FastAPI):
             except Exception:
                 logger.exception("同步本机模拟盘失败")
 
+    def monitor_tracking():
+        while not cancel.wait(60):
+            try:
+                _tracking_lens_router.sync_tracking()
+            except Exception:
+                logger.exception("本机策略跟踪检查失败")
+
+    threading.Thread(target=monitor_tracking, daemon=True).start()
     threading.Thread(target=monitor_paper, daemon=True).start()
     try:
         yield
@@ -394,6 +402,7 @@ from .routers import lens as _lens_router
 from .routers import lens_projects as _projects_lens_router
 from .routers import lens_research as _research_lens_router
 from .routers import lens_tasks as _tasks_lens_router
+from .routers import lens_tracking as _tracking_lens_router
 from .routers import market as _market_router
 from .routers import ml as _ml_router
 from .routers import paper as _paper_router
@@ -403,6 +412,7 @@ from .routers import screen as _screen_router
 app.include_router(_lens_router.router)
 app.include_router(_research_lens_router.router)
 app.include_router(_tasks_lens_router.router)
+app.include_router(_tracking_lens_router.router)
 app.include_router(_projects_lens_router.router)
 app.include_router(_paper_router.router)
 app.include_router(_market_router.router)

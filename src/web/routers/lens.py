@@ -20,7 +20,7 @@ from pydantic import Field
 
 from agent.llm import get_llm_config
 from lens.broad import bar_frame, request_days
-from lens.engine import rank, scan
+from lens.engine import rank, relaxations, scan
 from lens.execution import calculate_pnl, manual_order, quote_ticket
 from lens.feed_sync import LABELS, ROOT, folder, summary
 from lens.ledger import Ledger, compare, fresh, reconcile, research, step
@@ -185,6 +185,7 @@ def preview(job: Job):
             raise ValueError("没有完整样本，请核对观察日和数据")
         return dict(
             codes=[m.codes[i] for i in ix],
+            relax=relaxations(m, t, job.strategy, ix, scores, values, masks),
             coverage=counts[0],
             top=[
                 dict(

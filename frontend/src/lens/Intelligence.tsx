@@ -55,6 +55,7 @@ export type DraftProposal = {
   notes: string[]
 }
 export type Reading = {
+  choices?: { label: string; text: string }[]
   study?: Study
   knowledge?: Reference[]
   proposal?: DraftProposal
@@ -456,9 +457,11 @@ export function Conversation({
     [error, fail] = useState(''),
     [pending, wait] = useState(false),
     [mode, select] = useState(
-      seed
-        ? 'research'
-        : sessionStorage.getItem('alpha-mode-' + sid) || 'assist',
+      seed === '解读跟踪变化'
+        ? 'ask'
+        : seed
+          ? 'research'
+          : sessionStorage.getItem('alpha-mode-' + sid) || 'assist',
     ),
     [multi, setMulti] = useState(true)
   const [carry, link] = useState(
@@ -818,6 +821,22 @@ export function Conversation({
                 {x}
               </p>
             ))}
+            {here && carry && !locked && a?.choices?.length ? (
+              <div className="row">
+                {a.choices.map((choice) => (
+                  <button
+                    key={choice.text}
+                    disabled={pending}
+                    onClick={() => {
+                      input(choice.text)
+                      prompt.current?.focus()
+                    }}
+                  >
+                    {choice.label}
+                  </button>
+                ))}
+              </div>
+            ) : null}
             {same ? (
               <button
                 className="plain"

@@ -1,6 +1,7 @@
 """Local research workspace. Separate endpoints for explicit writes and read-only assistant calls."""
 
 import json
+import re
 import threading
 from datetime import datetime
 from typing import Literal
@@ -11,12 +12,14 @@ from pydantic import Field
 
 from agent import llm, profiles
 from lens import assistant, lab
-from lens.engine import cut, rank
+from lens.engine import rank, relaxations
 from lens.ledger import compare
+from lens.revision import describe
 from lens.rules import Strict
 from lens.specialists import Desk
 
 from .lens import Job, checked, guard, key, one, put, store
+from .lens_tracking import evidence
 
 router = APIRouter(prefix="/api/lens", dependencies=[Depends(guard)])
 
@@ -265,8 +268,19 @@ def prepare(req: Consult):
         return f"可计算字段覆盖 {coverage[0]} 只，入选 {len(ix)} 只，仅作预览", bool(len(ix))
 
     def diagnose(strategy):
-        _, _, _, funnel = cut(m, t, strategy)
-        return "按条件顺序累计通过数量 " + " → ".join(str(n) for n in funnel) + "。未自动更改阈值。"
+        ix, score, vals, masks, funnel, _ = rank(m, t, strategy, job.plan)
+        text = "按条件顺序累计通过数量 " + " → ".join(str(n) for n in funnel)
+        if not funnel[0]:
+            return text + "。必要字段无完整覆盖，请先检查数据。", False
+        choices = relaxations(m, t, strategy, ix, score, vals, masks)
+        if choices:
+            effects = [
+                f"去掉第 {x['index'] + 1} 条（{describe(strategy.rules[x['index']])}）可匹配 {x['count']} 只"
+                for x in choices[:3]
+                if x["count"]
+            ]
+            text += "。" + ("；".join(effects) if effects else "只移除一条条件仍没有匹配")
+        return text + "。未自动更改阈值。"
 
     def trial(strategy, stress=False):
         p = job.plan
@@ -360,6 +374,8 @@ def prepare(req: Consult):
             f"正例 {sum(c.like for c in s.cases)} 个，反例 {sum(not c.like for c in s.cases)} 个。选取连续 23 日有效窗口，禁止未来案例。"
         ),
     )
+    if re.search("跟踪变化|跟踪结果|跟踪名单", req.text) and job.parent:
+        tools["tracking"] = lambda _: evidence(job)
     if req.version:
         tools["report"] = report
     if req.account:

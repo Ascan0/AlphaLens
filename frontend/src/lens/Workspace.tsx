@@ -1,3 +1,4 @@
+import { Tracking, useTracking, type Tracker } from './Tracking'
 import { Help, scoreText } from './Explain'
 import { ManualDesk, PracticeStart } from './Practice'
 import { StockDetail, WorkActions, type SymbolRef } from './Stock'
@@ -234,6 +235,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
   const [saved, select] = useState<Version>(),
     [scan, display] = useState<Scan>(),
     [report, review] = useState<Report>()
+  const tracking = useTracking(tab, saved?.id)
   const [parent, fork] = useState<string>(),
     [page, turn] = useState(0),
     [exclude, excluded] = useState(false)
@@ -525,6 +527,27 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     edit(true)
     show(1)
     casesOpen(!!v.strategy.cases.length)
+  }
+  function discussTracker(item: Tracker) {
+    if (!saved || saved.id !== item.version) return
+    void lock('核对跟踪快照', async () => {
+      const data = await call<Dataset>('data?source=' + saved.source)
+      if (
+        data.snapshot !== item.result.snapshot ||
+        last(data.dates) !== item.result.day
+      )
+        throw Error('行情已变更，请先核对最新名单。')
+      library.choose()
+      setContext(freshContext())
+      setDs(data)
+      dateSet(item.result.day)
+      setS(saved.strategy)
+      setP(saved.plan)
+      fork(saved.id)
+      resetResult()
+      library.prefill('解读跟踪变化')
+      desk(true)
+    })
   }
   function chooseStudy(
     a: Reading,
@@ -1273,6 +1296,15 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                       </button>
                     </div>
                   )}
+                  {tracking.error && (
+                    <p className="warning">{tracking.error}</p>
+                  )}
+                  {tracking.rows.length > 0 && (
+                    <p className="muted">
+                      正在跟踪 {tracking.rows.filter((x) => x.enabled).length}{' '}
+                      个版本 · 点开下方摘要管理跟踪
+                    </p>
+                  )}
                   {!lib.versions.length && (
                     <p>确认选股后，你可以在这里重新查看结果和回测。</p>
                   )}
@@ -1285,6 +1317,19 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                           {v.strategy.rules.length} 条条件 ·{' '}
                           {v.strategy.cases.length} 个案例 · {v.id}
                         </p>
+                        {tracking.rows
+                          .filter((x) => x.version === v.id)
+                          .map((x) => (
+                            <details key={x.version}>
+                              <summary
+                                className={x.error ? 'warning' : 'muted'}
+                              >
+                                <b>{x.enabled ? '跟踪中' : '跟踪暂停'}</b> ·{' '}
+                                {x.error || x.summary}
+                              </summary>
+                              <Tracking version={v} state={tracking} />
+                            </details>
+                          ))}
                         {v.parent && (
                           <span className="muted">基于版本 {v.parent}</span>
                         )}
@@ -2196,6 +2241,12 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                             </button>
                           </div>
                         </div>
+                        <Tracking
+                          key={saved.id}
+                          version={saved}
+                          state={tracking}
+                          discuss={discussTracker}
+                        />
                         <p className="note">
                           股票池 {scan.total}　可计算及逐层剩余
                           <Help label="筛选过程" />

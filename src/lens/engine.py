@@ -244,6 +244,16 @@ def rank(m, t, s, plan, baseline=False, evidence=None):
     return ordered, score, vals, masks, funnel, trained
 
 
+def relaxations(m, t, s, ix, score, vals, masks):
+    """Count each single-rule removal without changing the ranking or re-fitting the model."""
+    if s.join != "all" or len(masks) < 2 or len(ix):
+        return []
+    failures = np.array([~mask | ~np.isfinite(v) for mask, v in zip(masks, vals, strict=True)])
+    eligible = m.valid[t] & np.isfinite(score) & (failures.sum(axis=0) == 1)
+    counts = (failures & eligible).sum(axis=1)
+    return sorted([dict(index=i, count=int(n)) for i, n in enumerate(counts)], key=lambda r: -r["count"])
+
+
 def scan(m, t, s, plan):
     evidence = {}
     with np.errstate(divide="ignore", invalid="ignore"), warnings.catch_warnings():
@@ -290,16 +300,8 @@ def scan(m, t, s, plan):
         diff = curve[pool] - stats[pool]
         if np.ptp(diff) > 0.01:
             pair = [row(pool[diff.argmax()]), row(pool[diff.argmin()])]
-    relax = []
-    if s.join == "all" and len(masks) > 1 and not len(ix):
-        for j in range(len(masks)):
-            valid = m.valid[t] & np.isfinite(score)
-            for k, mask in enumerate(masks):
-                if k != j:
-                    valid &= mask & np.isfinite(vals[k])
-            relax.append(dict(index=j, count=int(valid.sum())))
     return dict(
-        relax=sorted(relax, key=lambda r: -r["count"]),
+        relax=relaxations(m, t, s, ix, score, vals, masks),
         model=evidence.get("model"),
         pair=pair,
         asof=m.at(t),

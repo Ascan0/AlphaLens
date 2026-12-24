@@ -682,3 +682,151 @@ def test_attachment_consent_and_versioning(client, monkeypatch):
     assert not client.get(base).json()
     assert client.post("projects", json=dict(id=a, name="A", archived=True)).is_success
     assert post().status_code == 409
+
+
+def test_edit_ambiguity_and_window_safety(client):
+    sid = "sessions/" + uuid4().hex
+    data = job()
+    data["strategy"] = dict(
+        rules=[
+            dict(metric="return", days=10, op="<=", value=8),
+            dict(metric="return", days=20, op="<=", value=15),
+            dict(metric="close", op=">", value=5),
+        ]
+    )
+    original = Strategy.model_validate(data["strategy"]).model_dump()["rules"]
+    result = team_task(client, "涨幅上限改为6%", sid, job=data)
+    assert result["proposal"]["rules"] == original and result["proposal"]["unresolved"]
+    assert [x["text"] for x in result["choices"]] == ["第1条改为6%", "第2条改为6%"]
+    assert "trial" not in [x["tool"] for x in result["trace"]]
+    edit = team_task(client, result["choices"][0]["text"], sid, job=data)
+    assert edit["proposal"]["rules"] == [dict(original[0], value=6), *original[1:]]
+    assert any(x["tool"] == "trial" for x in edit["trace"])
+    bad = team_task(client, "近10日涨幅上限改为8元", sid, job=data)
+    assert bad["proposal"]["unresolved"] and bad["proposal"]["rules"] == edit["proposal"]["rules"]
+    removed = team_task(client, "去掉20日涨幅上限", sid, job=data)
+    assert removed["proposal"]["rules"] == [dict(original[0], value=6), original[2]]
+    reset = team_task(client, "把股价下限改为10元", sid, job=data, carry=False)
+    assert reset["proposal"]["rules"] == [*original[:2], dict(original[2], value=10)]
+    assert not client.get("library").json()["versions"]
+
+
+def test_selected_study_edit_is_deterministic(client, monkeypatch):
+    sid = "sessions/" + uuid4().hex
+    selected = team_task(client, sid=sid)["study"]["paths"][1]
+    updated = team_task(client, "选B，把近10日涨幅上限改为6%", sid)
+    assert updated["proposal"]["rules"] == [
+        dict(r, value=6) if r["metric"] == "return" and r["days"] == 10 else r for r in selected["rules"]
+    ]
+    monkeypatch.setattr(llm, "chat_json", lambda _: pytest.fail("explicit edit must not be rewritten"))
+    data = job()
+    data["strategy"] = dict(rules=selected["rules"])
+    answer = client.post("assistant", json=dict(job=data, text="把横盘周期改为40日", draft_only=True, use_model=True))
+    assert answer.is_success
+    assert all(x["days"] == 40 for x in answer.json()["proposal"]["rules"] if x["metric"] == "range")
+
+
+def test_diagnosis_matches_actual_preview(client):
+    data = job()
+    data["strategy"] = dict(rules=[dict(metric="close", op=">", value=100000), dict(metric="volume", op=">", value=1)])
+    empty = client.post("preview", json=data).json()
+    assert not empty["codes"] and empty["relax"][0]["index"] == 0
+    answer = team_task(client, "预览候选数量", job=data)
+    note = next(t["result"] for t in answer["trace"] if t["tool"] == "diagnose")
+    data["strategy"]["rules"].pop(0)
+    expected = len(client.post("preview", json=data).json()["codes"])
+    assert expected == empty["relax"][0]["count"] > 0
+    assert f"可匹配 {expected} 只" in note
+
+
+def test_daily_tracker_fixed_model_scope_and_readonly(client):
+    data = job()
+    uid = client.post("experiments", json=dict(job=data, options=dict(auto=True), confirmed=True)).json()["id"]
+    assert wait_result(client)["state"] == "done"
+    data["strategy"] = dict(rank="model", experiment=uid)
+    previous = dict(data, asof=market("demo", None).at(400))
+    version = client.post("screen", json=previous).json()["version"]["id"]
+    assert client.post("backtest", json=dict(version=version)).is_success
+    current = client.post("screen", json=data).json()["version"]["id"]
+    assert client.post("start", json=dict(version=current, nonce=str(uuid4()), confirmed=True, mode="auto")).is_success
+    before = client.get("library").json()
+    run = client.get("run/" + version).json()
+    url = "tracking/" + version
+    assert client.post(url, json=dict(action="start")).status_code == 422
+    assert not client.get("tracking").json()
+    start = dict(action="start", confirmed=True)
+    tracker = client.post(url, json=start).json()
+    assert tracker["result"]["day"] == data["asof"] and tracker["result"]["prior"] == previous["asof"]
+    assert client.post(url, json=start).status_code == 409
+    expected = client.post("preview", json=data).json()["codes"][:10]
+    assert [x["code"] for x in tracker["result"]["top"]] == expected
+    data["parent"] = version
+    summary = team_task(client, "解读跟踪变化", job=data, mode="ask")
+    assert summary["trace"][0]["ok"] and tracker["summary"] in summary["trace"][0]["result"]
+    for stale in [dict(previous, parent=version), dict(data, strategy={}), dict(data, parent=None)]:
+        assert not team_task(client, "解读跟踪变化", job=stale, mode="ask")["trace"][0]["ok"]
+    assert client.get("library").json() == before and client.get("run/" + version).json() == run
+    assert len(client.get("experiments").json()["items"]) == 1
+
+
+def test_tracker_lifecycle_and_snapshot_changes(client, tmp_path, monkeypatch):
+    import sqlite3
+
+    from src.web.routers import lens_tracking
+
+    path = tmp_path / "local.db"
+    monkeypatch.setenv("ALPHALENS_DB", str(path))
+    frame = sample()
+    days = sorted(frame.date.unique())
+
+    def write(n, missing=""):
+        rows = frame[frame.date <= days[n]].copy()
+        if missing:
+            rows.loc[(rows.code == missing) & (rows.date == days[n]), "volume"] = 0
+        with sqlite3.connect(path) as db:
+            rows.to_sql("stock_analysis", db, if_exists="replace", index=False)
+
+    write(90)
+    ds = client.get("data?source=local").json()
+    data = dict(
+        job(),
+        source="local",
+        asof=days[90],
+        snapshot=ds["snapshot"],
+        strategy=dict(rules=[dict(metric="close", op=">", value=0)]),
+    )
+    saved = client.post("screen", json=data).json()
+    code = saved["result"]["matches"][0]["code"]
+    url = "tracking/" + saved["version"]["id"]
+
+    def current():
+        return client.get("tracking").json()[0]
+
+    def action(name, rev=""):
+        return client.post(url, json=dict(confirmed=True, action=name, revision=rev))
+
+    tracker = action("start").json()
+    assert not tracker["history"]
+    lens_tracking.sync_tracking()
+    assert current() == tracker
+    write(91, code)
+    lens_tracking.sync_tracking()
+    first = current()
+    assert [x["code"] for x in first["result"]["pending"]] == [code]
+    assert code not in [x["code"] for x in first["result"]["exits"]]
+    assert action("pause", tracker["revision"]).status_code == 409
+    assert action("pause", first["revision"]).is_success
+    paused = current()
+    assert not paused["enabled"] and action("check", paused["revision"]).status_code == 409
+    write(91)
+    lens_tracking.sync_tracking()
+    assert current() == paused
+    resumed = action("resume", paused["revision"]).json()
+    assert resumed["result"]["revised"] and not resumed["result"]["pending"]
+    assert len(resumed["history"]) == 2
+    write(88)
+    lens_tracking.sync_tracking()
+    assert current()["error"] and current()["result"] == resumed["result"]
+    assert action("delete", current()["revision"]).is_success
+    assert not client.get("tracking").json()
+    assert client.get("run/" + saved["version"]["id"]).json()["result"] == saved["result"]

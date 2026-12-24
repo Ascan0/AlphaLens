@@ -111,7 +111,9 @@ def _authorized(req, db=None):
         if db is None:
             with store() as conn:
                 return _authorized(req, conn)
-        selected = assistant.select_memory(req.context, records(db, "memory"))
+        selected = (
+            [] if req.context.scope == "independent" else assistant.select_memory(req.context, records(db, "memory"))
+        )
         files = attachments(db, req)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
@@ -119,6 +121,8 @@ def _authorized(req, db=None):
     material = [req.context.model_dump(), selected, req.job.source, req.job.asof, req.job.snapshot]
     if req.account:
         material.append(req.account)
+    if req.version or req.model_ref or req.job.parent:
+        material.extend([req.version, req.model_ref, req.job.parent])
     if req.project_id:
         material.extend([req.project_id, files])
     stamp = hashlib.sha256(json.dumps(material, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
@@ -229,7 +233,10 @@ def _execute(row, req, selected, cfg, history, signal, files):
                 context["edit"] = choice[1]
         if history and req.mode != "ask" and not context.get("selected"):
             for r in reversed(history):
-                if current.model_dump(mode="json") != r["request"]["job"]["strategy"]:
+                if (
+                    current.model_dump(mode="json") != r["request"]["job"]["strategy"]
+                    or req.job.plan.model_dump(mode="json") != r["request"]["job"]["plan"]
+                ):
                     break
                 if r["result"].get("study"):
                     break

@@ -22,6 +22,7 @@ type Preview = {
   codes: string[]
   coverage: number
   top: Quote[]
+  relax?: { index: number; count: number }[]
 }
 type Job = {
   source: string
@@ -51,7 +52,7 @@ export function PickCard({
   const [rank, sort] = useState(job.strategy.rank)
   const [count, limit] = useState(job.strategy.count)
   const [edits, setEdits] = useState<Rule[]>(rules)
-  const [result, set] = useState<Preview>(),
+  const [result, set] = useState<Preview & { payload: string }>(),
     [error, fail] = useState('')
   const strategy = { ...job.strategy, join, rank, count, rules: edits }
   const payload = JSON.stringify({
@@ -67,7 +68,7 @@ export function PickCard({
       () =>
         call<Preview>('preview', JSON.parse(payload))
           .then((r) => {
-            if (live) set(r)
+            if (live) set({ ...r, payload })
           })
           .catch((e) => {
             if (live) fail(e.message)
@@ -158,7 +159,7 @@ export function PickCard({
       </div>
       {error ? (
         <p className="warning">{error}</p>
-      ) : !result ? (
+      ) : !result || result.payload !== payload ? (
         <p className="muted">计算候选名单…</p>
       ) : (
         <>
@@ -189,9 +190,35 @@ export function PickCard({
               ))}
             </div>
           ) : (
-            <p className="muted">
-              暂无匹配。调整上方阈值或继续描述要放宽的条件。
-            </p>
+            <div className="noHits">
+              <p>暂无匹配。可以调整上方阈值，或继续描述要放宽的条件。</p>
+              {!!result.relax?.length &&
+                (result.relax[0].count ? (
+                  <>
+                    <p className="muted">
+                      每次只去掉一条的试算结果。点击可在卡片内预览，重置可恢复原方案。
+                    </p>
+                    {result.relax
+                      .slice(0, 3)
+                      .filter((x) => x.count > 0)
+                      .map(({ index, count }) => (
+                        <button
+                          key={index}
+                          onClick={() =>
+                            setEdits(edits.filter((_, i) => i !== index))
+                          }
+                        >
+                          试着去掉「{explain(edits[index], fields)}」 · 匹配{' '}
+                          {count} 只
+                        </button>
+                      ))}
+                  </>
+                ) : (
+                  <p className="muted">
+                    分别去掉任意一条后仍无匹配，请检查组合条件和排序所需的数据。
+                  </p>
+                ))}
+            </div>
           )}
           <div className="row">
             <button

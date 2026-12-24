@@ -10,10 +10,11 @@ from agent import llm
 
 from . import team
 from .knowledge import retrieve
+from .revision import revision
 from .rules import FIELDS, Intent, Proposal, Strategy, Strict, conflicts, local_parse
 from .semantics import needs_study
 
-Tool = Literal["draft", "coverage", "preview", "cases", "lab", "report", "paper", "answer"]
+Tool = Literal["draft", "coverage", "preview", "cases", "lab", "report", "paper", "tracking", "answer"]
 LABELS = {
     "draft": "起草筛选条件",
     "coverage": "检查行情覆盖",
@@ -21,6 +22,7 @@ LABELS = {
     "cases": "核对历史案例",
     "lab": "查看训练条件",
     "report": "读取已选回测",
+    "tracking": "核对日线跟踪变化",
     "paper": "读取已选模拟账户",
     "answer": "解释研究问题",
     "diagnose": "排查选股条件",
@@ -161,11 +163,15 @@ def run(text, current, memories, use_model, draft_only, context, tools, *, mode=
             used=[],
             mode="local",
         )
+    track = bool(re.search("跟踪变化|跟踪结果|跟踪名单", text)) and not draft_only
+    edit = revision(context.get("edit") or text, current) if mode != "ask" else None
     cards = retrieve(text)
     if cards:
         context = {**context, "knowledge": cards}
     if (
         mode != "ask"
+        and not edit
+        and not track
         and "desk" in tools
         and not context.get("selected")
         and "plan" not in state
@@ -175,7 +181,12 @@ def run(text, current, memories, use_model, draft_only, context, tools, *, mode=
         return team.run(text, current, memories, use_model, context, tools, mode, state, tick, ask)
     if "plan" not in state:
         tick("理解目标，规划步骤")
-        if context.get("selected") and not context["edit"]:
+        if track:
+            task = Plan(tools=["tracking"])
+        elif edit:
+            task = Plan(tools=["draft"] if draft_only else ["draft", "preview"], proposal=edit[0])
+            state["choices"] = edit[1]
+        elif context.get("selected") and not context["edit"]:
             proposal = Proposal(
                 rules=current.rules, join="all", notes=["沿用方案 " + context["selected"]], unresolved=[]
             )
@@ -185,6 +196,7 @@ def run(text, current, memories, use_model, draft_only, context, tools, *, mode=
         if (
             context.get("selected")
             and task.proposal
+            and not edit
             and not re.search("移除|删除|改为|改成|取消|去掉|放宽|收紧|调整", context["edit"])
         ):
             preserved = [r for r in current.rules if r not in task.proposal.rules]
@@ -199,7 +211,7 @@ def run(text, current, memories, use_model, draft_only, context, tools, *, mode=
         if "draft" in steps:
             steps.remove("draft")
             steps.insert(0, "draft")
-        if mode == "research":
+        if mode == "research" and not track:
             if "draft" in steps and "report" not in tools and "report" in steps:
                 steps.remove("report")
             steps = list(dict.fromkeys(["coverage", *steps, "preview"]))
@@ -303,6 +315,7 @@ def run(text, current, memories, use_model, draft_only, context, tools, *, mode=
             state["incomplete"] = True
             advice = Advice(observation="工具执行结果已保留。", uncertainty="大模型未能完成解读，请查看下方证据。")
     return dict(
+        choices=state.get("choices", []),
         knowledge=cards,
         proposal=draft,
         trace=trace,

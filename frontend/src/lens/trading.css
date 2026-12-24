@@ -225,3 +225,9 @@
     padding: 6px 9px;
   }
 }
+.lens .pickCard .noHits button {
+  display: block;
+  text-align: left;
+  white-space: normal;
+  margin-top: 6px;
+}
