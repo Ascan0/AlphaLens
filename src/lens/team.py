@@ -8,6 +8,7 @@ from fastapi import HTTPException
 from pydantic import Field
 
 from . import specialists as roles
+from .autonomy import explore
 from .knowledge import retrieve
 from .rules import Strict
 from .semantics import distinct
@@ -22,13 +23,13 @@ class Challenge(Strict):
 
 def selection(text):
     match = re.match(
-        r"^(?:我|请)?(?:选用|选择|采用|沿用|选|用|基于|按|看|继续)?(?:方案|假设|第)?\s*([ABC一二三123])(?:种|套|个|方案)?(?:[，,。\s]|$)",
+        r"^(?:我|请)?(?:选用|选择|采用|沿用|选|用|基于|按|看|继续)?(?:方案|假设|第)?\s*([ABCDE一二三123])(?:种|套|个|方案)?(?:[，,。\s]|$)",
         text.strip(),
         re.I,
     )
     if match:
         k = match[1].upper()
-        return "ABC"["一二三123ABC".index(k) % 3], text[match.end() :].strip()
+        return (k if k in "ABCDE" else "ABC"["一二三123".index(k) % 3]), text[match.end() :].strip()
     return None
 
 
@@ -155,18 +156,35 @@ def run(text, current, memories, use_model, context, tools, mode, state, tick, a
     inputs = step(
         "strategy", strategy, ["data"], lambda: strategy.design(text, current, interpret if use_model else None)
     )
-    paths = inputs["paths"]
+    paths = [dict(path) for path in inputs["paths"]]
     spec = inputs["spec"]
     step("case", case, ["data", "strategy"], lambda: case.inspect(desk, current))
     if stage.records["case"]["status"] != "ok":
         for p in paths:
             p["issues"] = distinct([*p["issues"], "请修改案例后重试。"])
-    factors = step("factor", factor, ["strategy", "case"], lambda: factor.inspect(desk, current, paths)).get("rows", {})
+    deep = None
+    parents = ["strategy", "case"]
+    if full and context.get("deep"):
+        deep = explore(stage, desk, current, paths, spec, text, ask if use_model else None)
+        paths.extend(deep.pop("extra"))
+        if deep.get("validation"):
+            parents += [k for k in stage.records if k.startswith(("dev_", "probe_", "judge_"))]
+            step(
+                "freeze",
+                strategy,
+                parents,
+                lambda: roles.good(f"探索截至 {deep['end']}，已冻结 {len(paths)} 组方案。后段结果不参与本次迭代。"),
+                " · 冻结方案",
+            )
+            parents = ["freeze"]
+    factors = step("factor", factor, parents, lambda: factor.inspect(desk, current, paths)).get("rows", {})
     window = {}
     if full:
         training = step("lab", learn, ["factor"], lambda: learn.inspect(desk, current, paths, tools["lab"]))
         if training.get("columns") and any("count" in f for f in factors.values()):
             split = context.get("training_draft", {}).get("split", 70)
+            if deep and deep.get("validation"):
+                split = min(split, 100 * (desk.end - deep["days"]) / (desk.end + 1))
             step(
                 "correlations",
                 factor,
@@ -174,7 +192,10 @@ def run(text, current, memories, use_model, context, tools, mode, state, tick, a
                 lambda: factor.audit(desk, current, training["columns"], split),
                 " · 截面秩相关",
             )
-        window = step("align", back, ["factor", "lab"], lambda: back.align(desk, current, paths, factors))
+        evaluation_desk = (
+            roles.Desk(desk.market, desk.end, desk.plan, deep["days"]) if deep and deep.get("validation") else desk
+        )
+        window = step("align", back, ["factor", "lab"], lambda: back.align(evaluation_desk, current, paths, factors))
         if "days" in window:
             for path in paths:
                 uid = path["id"]
@@ -198,6 +219,17 @@ def run(text, current, memories, use_model, context, tools, mode, state, tick, a
         state["trace"] = [x for x in state["trace"] if x["tool"] != "review"]
     tick("独立复核 · 条件、样本与验证区间")
     rows, flags = inspect_rows(paths, stage.records, spec["locked"], window, full)
+    if deep and deep.get("validation"):
+        flags = [x for x in flags if not x.startswith("同一历史区间")]
+        flags.append("仅展示冻结后的验证区间。重复查看同一验证期再调参会造成选择偏差。")
+        by_id = {x["id"]: x for x in rows}
+        for trial in deep["rounds"]:
+            a, b = by_id[trial["parent"]], by_id[trial["id"]]
+            pair = [x.get("stress") for x in (a, b)]
+            valid = all(x and x["evaluated"] and not x["stopped"] for x in pair)
+            trial["validation_delta"] = pair[1]["net"] - pair[0]["net"] if valid else None
+            if not valid or trial["validation_delta"] <= 0:
+                b["warnings"].append("验证期成本加倍后没有可确认的收益改善。")
     extra = [*spec["themes"]]
     if current.cases:
         extra.append("case")
@@ -208,6 +240,8 @@ def run(text, current, memories, use_model, context, tools, mode, state, tick, a
     if coverage["market"] == "hk":
         extra.append("hk")
     docs = retrieve(text, extra)
+    if deep:
+        docs = list({d["key"]: d for d in [*docs, *deep.pop("knowledge")]}.values())
     review = None
     if full and use_model and not spec["issues"] and any(x.get("metrics") for x in rows):
         tick("独立复核 · 搜索反证和遗漏")
@@ -303,6 +337,7 @@ def run(text, current, memories, use_model, context, tools, mode, state, tick, a
         used=[x["id"] for x in memories],
         mode="model" if use_model else "local",
         study=dict(
+            autonomy=deep,
             spec=spec,
             paths=rows,
             flags=flags,

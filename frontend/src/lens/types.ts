@@ -1,5 +1,10 @@
 export type Rule = { metric: string; op: string; value: number; days: number }
-export type Example = { day: string; code: string; like: boolean }
+export type Example = {
+  day: string
+  code: string
+  like: boolean
+  known_on?: string
+}
 export type Strategy = {
   experiment?: string | null
   rules: Rule[]

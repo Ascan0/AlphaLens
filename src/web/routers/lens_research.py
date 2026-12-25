@@ -7,13 +7,15 @@ from datetime import datetime
 from typing import Literal
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 
 from agent import llm, profiles
 from lens import assistant, lab
 from lens.engine import rank, relaxations
+from lens.knowledge import CARDS, retrieve
 from lens.ledger import compare
+from lens.retrieval import PASSAGES
 from lens.revision import describe
 from lens.rules import Strict
 from lens.specialists import Desk
@@ -22,6 +24,11 @@ from .lens import Job, checked, guard, key, one, put, store
 from .lens_tracking import evidence
 
 router = APIRouter(prefix="/api/lens", dependencies=[Depends(guard)])
+
+
+@router.get("/knowledge")
+def knowledge(q: str = Query("", max_length=150)):
+    return dict(total=len(PASSAGES) + len(CARDS), items=retrieve(q.strip()) if q.strip() else [])
 
 
 class Connection(Strict):

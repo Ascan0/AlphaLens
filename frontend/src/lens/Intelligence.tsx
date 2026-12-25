@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import { type LibraryState, token } from './Projects'
 import { Config } from './Connections'
-import { call, Rule, Strategy, Plan } from './types'
+import { call, Rule, Strategy, Plan, type Example } from './types'
 import { explain } from './phrasing'
 
 const scopes: Record<string, string> = {
@@ -378,6 +378,7 @@ type Run = {
   providers: string[]
   turns: number
   tokens: number
+  limit?: number
   calls: number
   elapsed: number
   result?: Reading
@@ -391,6 +392,67 @@ type Run = {
 const active = (r?: Run) =>
   !!r && ['running', 'pausing', 'cancelling'].includes(r.status)
 
+function KnowledgeSearch() {
+  const [query, setQuery] = useState('')
+  const [results, setResults] = useState<{
+    total: number
+    items: Reference[]
+  }>()
+  const [failure, fail] = useState('')
+  useEffect(() => {
+    let live = true
+    const timer = window.setTimeout(() => {
+      call<{ total: number; items: Reference[] }>(
+        'knowledge?q=' + encodeURIComponent(query.trim()),
+      )
+        .then((x) => {
+          if (live) {
+            setResults(x)
+            fail('')
+          }
+        })
+        .catch((e) => {
+          if (live) fail(e.message)
+        })
+    }, 200)
+    return () => {
+      live = false
+      window.clearTimeout(timer)
+    }
+  }, [query])
+  return (
+    <details className="localKnowledge">
+      <summary>
+        查研究口径{results ? ' · 本地 ' + results.total + ' 条' : ''}
+      </summary>
+      <input
+        type="search"
+        maxLength={150}
+        aria-label="搜索研究口径"
+        placeholder="输入术语，如命中率、回撤、案例相似度"
+        value={query}
+        onChange={(e) => {
+          setResults(undefined)
+          setQuery(e.target.value)
+        }}
+      />
+      {failure && <p className="warning">{failure}</p>}
+      {results && query.trim() && !results.items.length && (
+        <p className="muted">未找到对应口径，请换个关键词。</p>
+      )}
+      {results?.items.map((x) => (
+        <div key={x.key}>
+          <strong>{x.title}</strong>
+          <p>{x.note}</p>
+          <small>
+            {x.source} · v{x.revision}
+          </small>
+        </div>
+      ))}
+    </details>
+  )
+}
+
 export function Conversation({
   lib,
   intro,
@@ -398,6 +460,7 @@ export function Conversation({
   tools,
   remember,
   chooseStudy,
+  adoptCases,
   training,
   reload,
   job,
@@ -419,6 +482,7 @@ export function Conversation({
   examples?: (send: (text: string) => void) => ReactNode
   tools?: ReactNode
   remember: (draft: string) => void
+  adoptCases: (items: Example[], option: Option, text: string) => void
   chooseStudy: (a: Reading, path: Option, text: string, train: boolean) => void
   training?: import('./Laboratory').LabHint
   reload: () => Promise<unknown>
@@ -464,6 +528,9 @@ export function Conversation({
           : sessionStorage.getItem('alpha-mode-' + sid) || 'assist',
     ),
     [multi, setMulti] = useState(true)
+  const [deep, setDeep] = useState(false)
+  const advanced = mode === 'research' && multi && deep
+  const budget = advanced ? 18 : 6
   const [carry, link] = useState(
       () => sessionStorage.getItem('alpha-carry-' + sid) !== 'off',
     ),
@@ -578,6 +645,16 @@ export function Conversation({
     const cross =
       enabled && carry && previous.some((x) => x.profile !== cfg?.active)
     if (cross && !confirmTransfer()) return
+    const compare =
+      mode === 'research' &&
+      multi &&
+      ![
+        '检查行情覆盖',
+        '预览候选数量',
+        '查看训练条件',
+        '分析回测',
+        '检查模拟盘',
+      ].includes(text)
     void act(async () => {
       await call(base + '/tasks', {
         project_id: lib.pid,
@@ -591,16 +668,8 @@ export function Conversation({
         context,
         use_model: enabled,
         mode,
-        multi:
-          mode === 'research' &&
-          multi &&
-          ![
-            '检查行情覆盖',
-            '预览候选数量',
-            '查看训练条件',
-            '分析回测',
-            '检查模拟盘',
-          ].includes(text),
+        multi: compare,
+        deep: compare && deep,
         profile: cfg?.active || '',
         carry,
         transfer: cross,
@@ -659,7 +728,7 @@ export function Conversation({
           <strong aria-live="polite">{r.message}</strong>
           {r.calls > 0 && (
             <span className="muted">
-              {r.calls} 次请求 · {r.tokens} tokens
+              {r.calls}/{r.limit ?? 6} 次请求 · {r.tokens} tokens
             </span>
           )}
         </div>
@@ -679,11 +748,12 @@ export function Conversation({
                 暂停
               </button>
             )}
-            {['failed', 'paused'].includes(r.status) && r.calls < 6 && (
-              <button disabled={pending} onClick={() => control('resume')}>
-                继续任务
-              </button>
-            )}
+            {['failed', 'paused'].includes(r.status) &&
+              r.calls < (r.limit ?? 6) && (
+                <button disabled={pending} onClick={() => control('resume')}>
+                  继续任务
+                </button>
+              )}
             {locked && r.status !== 'cancelling' && (
               <button disabled={pending} onClick={() => control('cancel')}>
                 取消任务
@@ -711,6 +781,25 @@ export function Conversation({
         {a?.study && (
           <StudyView
             data={a.study}
+            source={r.source}
+            adoptCases={
+              here &&
+              !locked &&
+              r.status === 'done' &&
+              job.strategy.rank !== 'model' &&
+              job.strategy.cases.length <= 23
+                ? (items, o) => {
+                    if (
+                      !confirm(
+                        '将所选方案与这对历史案例带入编辑器？当前筛选条件会被替换，已有案例保留。',
+                      )
+                    )
+                      return
+                    adoptCases(items, o, r.text)
+                    close()
+                  }
+                : undefined
+            }
             quick={
               here && !locked && r.status === 'done'
                 ? (o) => (
@@ -1184,7 +1273,9 @@ export function Conversation({
                 </div>
                 <p className="muted">
                   {enabled
-                    ? '将发送本轮问题、规则、引用内容及授权摘要，每轮最多 6 次请求。'
+                    ? '将发送本轮问题、规则、引用内容及授权摘要，每轮最多 ' +
+                      budget +
+                      ' 次请求。'
                     : '当前由本机规则处理，不会发送给外部模型。'}
                 </p>
               </>
@@ -1247,6 +1338,7 @@ export function Conversation({
             )}
             {panel === 'tools' && (
               <>
+                <KnowledgeSearch />
                 <p className="muted">
                   {mode === 'research'
                     ? multi
@@ -1258,7 +1350,9 @@ export function Conversation({
                   {enabled
                     ? '将向 ' +
                       cfg?.model +
-                      ' 发送问题、规则、勾选偏好和相关摘要，最多 6 次调用。'
+                      ' 发送问题、规则、勾选偏好和相关摘要，最多 ' +
+                      budget +
+                      ' 次调用。'
                     : '本机使用规则和当前数据。'}
                 </p>
                 <div className="row">
@@ -1290,14 +1384,32 @@ export function Conversation({
       )}
       <div className="talkFoot">
         {mode === 'research' ? (
-          <label>
-            <input
-              type="checkbox"
-              checked={multi}
-              onChange={(e) => setMulti(e.target.checked)}
-            />
-            多假设对照
-          </label>
+          <div className="researchSettings">
+            <label>
+              <input
+                type="checkbox"
+                checked={multi}
+                onChange={(e) => setMulti(e.target.checked)}
+              />
+              多假设对照
+            </label>
+            {multi && (
+              <label>
+                <input
+                  type="checkbox"
+                  checked={deep}
+                  onChange={(e) => setDeep(e.target.checked)}
+                />{' '}
+                自主迭代
+              </label>
+            )}
+            {advanced && (
+              <span>
+                最多 2 轮 · 自动找正反例 · 留出验证
+                {enabled ? ' · 最多 18 次模型请求，可能计费' : ''}
+              </span>
+            )}
+          </div>
         ) : (
           <span className="keyTips">Enter 发送 · Shift + Enter 换行</span>
         )}

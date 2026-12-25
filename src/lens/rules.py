@@ -57,6 +57,13 @@ class Case(Strict):
     code: str = Field(pattern=r"^[A-Za-z0-9.]{1,16}$")
     day: date
     like: bool
+    known_on: date | None = Field(default=None, exclude_if=lambda x: x is None)
+
+    @model_validator(mode="after")
+    def maturity(self):
+        if self.known_on and self.known_on < self.day:
+            raise ValueError("案例确认日不能早于观察日")
+        return self
 
 
 class Strategy(Strict):

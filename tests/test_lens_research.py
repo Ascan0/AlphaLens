@@ -830,3 +830,149 @@ def test_tracker_lifecycle_and_snapshot_changes(client, tmp_path, monkeypatch):
     assert action("delete", current()["revision"]).is_success
     assert not client.get("tracking").json()
     assert client.get("run/" + saved["version"]["id"]).json()["result"] == saved["result"]
+
+
+def test_deep_roles_freeze_and_reuse(client):
+    sid = "sessions/" + uuid4().hex
+    out = team_task(client, sid=sid, deep=True)
+    study = out["study"]
+    log = study["autonomy"]
+    assert len(log["roles"]) == 8 and len(log["rounds"]) == 2
+    assert log["end"] < study["start"] == log["validation"]
+    assert all(len(r["checks"]) <= 3 and r["refs"] for r in log["roles"])
+    assert log["roles"][-1]["parents"] == ["回测", "市场研究"]
+    assert all(r["mode"] == "local" for r in log["roles"])
+    seen = set()
+    for t in out["trace"]:
+        assert set(t["parents"]) <= seen and t["tool"] not in seen
+        if t["tool"].startswith("replay"):
+            assert "freeze" in seen
+        seen.add(t["tool"])
+    paths = {p["id"]: p for p in study["paths"]}
+    for r in log["rounds"]:
+        child, parent = paths[r["id"]], paths[r["parent"]]
+        assert all(x in child["rules"] for x in study["spec"]["locked"])
+        assert sum(a != b for a, b in zip(child["rules"], parent["rules"], strict=True)) == 1
+        assert child["metrics"]["start"] == log["validation"] == child["stress"]["start"]
+        a, b = log["metrics"][child["id"]], log["metrics"][parent["id"]]
+        if r["improved"]:
+            assert a["drawdown"] >= b["drawdown"] and r["delta"] > 0
+        assert r["validation_delta"] == pytest.approx(child["stress"]["net"] - parent["stress"]["net"])
+    adopted = team_task(client, "选D", sid, mode="assist")
+    assert adopted["proposal"]["rules"] == paths["D"]["rules"]
+    assert not client.get("library").json()["versions"]
+    assert not client.get("experiments").json()["items"] and not client.get("tracking").json()
+
+
+def test_case_mining_maturity_and_replay(client):
+    log = team_task(client, deep=True)["study"]["autonomy"]
+    examples = log["cases"]["examples"]
+    assert len(examples) == 2 and {x["like"] for x in examples} == {True, False}
+    assert len({x["code"] for x in examples}) == 2 and len({x["day"] for x in examples}) == 2
+    m = market("demo", None)
+    for x in examples:
+        assert x["day"] < x["exit"] <= x["known_on"] == log["end"]
+        assert m.point(x["exit"]) - m.point(x["day"]) == 21
+        assert x["like"] == (x["net"] > x["median"])
+    data = job()
+    data["strategy"] = dict(cases=[{k: x[k] for k in ("day", "code", "like", "known_on")} for x in examples])
+    assert client.post("preview", json=dict(data, asof=log["end"])).status_code == 422
+    v = client.post("screen", json=data).json()["version"]
+    report = client.post("backtest", json=dict(version=v["id"])).json()
+    assert report["b"]["curve"][0][0] == log["validation"]
+    assert client.post(
+        "start", json=dict(version=v["id"], nonce=str(uuid4()), confirmed=True, mode="review")
+    ).is_success
+
+
+def test_development_does_not_see_later_changes(client, monkeypatch):
+    from src.web.routers import lens
+
+    initial = team_task(client, deep=True)["study"]
+    log = initial["autonomy"]
+    frame = sample()
+    frame.loc[frame.date >= log["validation"], "volume"] *= np.random.default_rng(87).uniform(
+        0.1, 9, (frame.date >= log["validation"]).sum()
+    )
+    changed = Market(frame, "demo")
+    monkeypatch.setattr(lens, "panel", lambda _: changed)
+    later = team_task(client, deep=True, job=dict(job(), snapshot=changed.sid))["study"]
+    for key in ["cases", "roles", "metrics", "costs", "start", "end", "validation"]:
+        assert later["autonomy"][key] == log[key]
+    assert [p["rules"] for p in initial["paths"]] == [p["rules"] for p in later["paths"]]
+    assert [p["metrics"] for p in initial["paths"]] != [p["metrics"] for p in later["paths"]]
+
+
+def test_role_boundaries_and_feedback(client, monkeypatch):
+    calls = []
+
+    def infer(messages):
+        q = json.loads(messages[1]["content"])
+        calls.append(q)
+        if "locked" in q:
+            return dict(phrases=[], questions=[], objective="比较三种方案")
+        if "alternatives" in q:
+            return dict(observation="探索", uncertainty="市场变化", challenge="sample", next_question="稳定吗")
+        if "criterion" in q:
+            return dict(action="test", choice=next(iter(q["options"])), hypothesis="单项验证")
+        if q["role"] == "历史案例":
+            return dict(action="trade", question="下单", caution="越权")
+        return dict(action=next(iter(q["options"])), question="核对", caution="样本有限", verify=True)
+
+    monkeypatch.setattr(llm, "chat_json", infer)
+    llm.save_override(dict(model="offline", api_key="fixture-only", base_url="https://example.invalid"))
+    out = team_task(client, deep=True, profile=client.get("connection").json()["active"], use_model=True)
+    log = out["study"]["autonomy"]
+    assert next(r for r in log["roles"] if r["agent"] == "历史案例")["mode"] == "fallback"
+    feedback = [q for q in calls if "previous" in q]
+    assert len(feedback) == 2 and all(not set(q["previous"]).intersection(q["options"]) for q in feedback)
+    assert any(q.get("handoffs", {}).get("back") for q in calls)
+    assert all("validation_delta" not in json.dumps(q) for q in calls if "criterion" in q)
+    assert not any(k in json.dumps(calls) for k in ["D001", "cash", "positions", "fixture-only", "known_on"])
+    assert not client.get("library").json()["accounts"]
+    assert all(x["tool"] != "trade" for x in out["trace"])
+
+
+def test_deep_stop_and_retrieval(client):
+    sid = "sessions/" + uuid4().hex
+    assert client.post(sid + "/tasks", json=dict(job=job(), deep=True, text="研究")).status_code == 422
+    short = team_task(client, deep=True, job=dict(job(), history=45))["study"]["autonomy"]
+    assert not short["rounds"] and "历史不足" in short["stop"]
+    blocked = team_task(client, "刚启动，股价大于50亿", deep=True)["study"]["autonomy"]
+    assert not blocked["roles"] and not blocked["rounds"]
+    bad = team_task(client, "刚启动，股价大于1000000", deep=True)["study"]["autonomy"]
+    assert not bad["rounds"] and not bad["cases"].get("examples")
+    kb = client.get("knowledge", params={"q": "训练标签什么时候成熟"}).json()
+    assert kb["total"] >= 40 and kb["items"][0]["key"] == "labels"
+    assert "case_score" in [v["key"] for v in team_task(client, "如何理解案例相似度", mode="ask")["knowledge"]]
+    assert not client.get("knowledge", params={"q": "zx999"}).json()["items"]
+
+
+def test_deep_pause_keeps_probes_and_decisions(client, monkeypatch):
+    from lens import autonomy
+
+    gate, done = threading.Event(), threading.Event()
+    seen = []
+    original = autonomy.discover
+
+    def pause(*args, **kwargs):
+        seen.append(True)
+        gate.set()
+        done.wait(5)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(autonomy, "discover", pause)
+    sid = "sessions/" + uuid4().hex
+    req = dict(job=job(), text=FUZZY, mode="research", multi=True, deep=True)
+    uid = client.post(sid + "/tasks", json=req).json()["id"]
+    path = sid + "/tasks/" + uid + "/"
+    try:
+        assert gate.wait(3)
+        assert client.post(path + "pause", json={}).is_success
+    finally:
+        done.set()
+    assert wait_task(client, sid)["status"] == "paused"
+    assert client.post(path + "resume", json={}).is_success
+    result = wait_task(client, sid)
+    assert result["status"] == "done" and result["limit"] == 18
+    assert len(seen) == 1 and len(result["result"]["study"]["autonomy"]["roles"]) == 8

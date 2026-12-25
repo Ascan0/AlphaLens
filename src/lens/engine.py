@@ -98,6 +98,8 @@ def match(m, t, s, weight=None, evidence=None):
     negative = []
     for case in s.cases:
         day = m.point(case.day.isoformat())
+        if case.known_on and m.at(t) <= case.known_on.isoformat():
+            raise ValueError("自动发现的案例须在探索期结束后才能使用")
         if day > t:
             raise ValueError("不能引用观察日之后的案例")
         if day < 22 or case.code not in m.index:

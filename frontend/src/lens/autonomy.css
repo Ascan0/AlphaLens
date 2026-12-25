@@ -1,0 +1,89 @@
+.lens .researchLog,
+.lens .caseDiscovery {
+  padding: 14px 16px;
+  margin: 14px 0;
+  border-radius: 12px;
+  border: 1px solid #dce6f1;
+  background: #f7f9fd;
+  color: #1d3858;
+  font-variant-numeric: tabular-nums;
+}
+.lens .researchStats {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.lens .researchStats span {
+  margin-left: auto;
+  font-size: 12px;
+  color: #486481;
+}
+.lens .researchAttempt {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 12px;
+  margin-top: 12px;
+  border-top: 1px solid #dce6f1;
+  padding-top: 12px;
+}
+.lens .researchAttempt button {
+  color: #1957ab;
+  white-space: normal;
+}
+.lens .researchAttempt p {
+  font-size: 13px;
+  margin: 3px 0;
+  color: #385776;
+}
+.lens .researchRole {
+  background: white;
+  margin: 8px 0;
+  padding: 8px;
+  border-radius: 10px;
+}
+.lens .researchLog summary,
+.lens .caseDiscovery summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: #22589e;
+}
+.lens .researchTable {
+  overflow-x: auto;
+  max-width: 100%;
+}
+.lens .researchTable .studyMatrix.expanded {
+  min-width: 505px;
+}
+.lens .researchSettings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  align-items: center;
+}
+@media (max-width: 520px) {
+  .lens .researchAttempt {
+    grid-template-columns: minmax(0, 1fr);
+    justify-items: start;
+  }
+  .lens .researchStats span {
+    margin-left: 0;
+  }
+}
+.lens .localKnowledge {
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+.lens .localKnowledge summary {
+  cursor: pointer;
+  color: #22589e;
+}
+.lens .localKnowledge input {
+  width: 100%;
+  margin: 10px 0;
+}
+.lens .localKnowledge > div {
+  padding: 10px 0;
+  border-top: 1px solid #dde6f1;
+}

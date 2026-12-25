@@ -173,7 +173,7 @@ def step(data, m, t, s, p, mode, base=False):
 
 
 def first_signal(m, end, s, p, days):
-    start = max(22, end - days, max((m.point(c.day.isoformat()) + 1 for c in s.cases), default=0))
+    start = max(22, end - days, max((m.point((c.known_on or c.day).isoformat()) + 1 for c in s.cases), default=0))
     start = max(start, max((r.days for r in s.rules if r.metric in ("return", "ma", "range", "draw")), default=0))
     if s.experiment:
         from .lab import first_valid

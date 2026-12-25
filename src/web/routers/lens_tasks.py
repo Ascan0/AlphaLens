@@ -24,9 +24,11 @@ _gate = threading.RLock()
 _workers = {}
 BUSY = {"running", "pausing", "cancelling"}
 MAX_CALLS = 6
+DEEP_CALLS = 18
 
 
 class Task(Consult):
+    deep: bool = False
     project_id: str = ""
     files: list[str] = Field(default_factory=list, max_length=3)
     mode: Literal["ask", "assist", "research"] = "assist"
@@ -90,6 +92,7 @@ def _view(row):
     job = row["request"]["job"]
     return dict(
         **data,
+        limit=row.get("limit", MAX_CALLS),
         text=row["request"]["text"],
         files=row.get("files", []),
         source=job["source"],
@@ -194,7 +197,7 @@ def _execute(row, req, selected, cfg, history, signal, files):
         check()
         if _authorized(req)[1] != row["stamp"]:
             raise HTTPException(409, "记忆授权已变更，请重新发起任务")
-        if row["calls"] >= MAX_CALLS:
+        if row["calls"] >= row.get("limit", MAX_CALLS):
             raise RuntimeError("budget")
         row.setdefault("providers", []).append(cfg["model"])
         row["calls"] += 1
@@ -207,7 +210,7 @@ def _execute(row, req, selected, cfg, history, signal, files):
         context, tools = prepare(req)
         if files:
             context["references"] = files
-        context.update(history=[_summary(r) for r in history], mode=req.mode)
+        context.update(history=[_summary(r) for r in history], mode=req.mode, deep=req.deep)
         if req.training:
             context["training_draft"] = dict(
                 interval=req.training.interval,
@@ -303,6 +306,8 @@ def session(sid: str):
 
 @router.post("/{sid}/tasks")
 def launch(sid: str, req: Task):
+    if req.deep and (req.mode != "research" or not req.multi):
+        raise HTTPException(422, "自主迭代需开启研究模式与多假设对照")
     cfg = _connection(req.use_model, req.profile)
     req.job.request = ""
     with _gate, store() as db:
@@ -327,6 +332,7 @@ def launch(sid: str, req: Task):
             created=datetime.now().isoformat(timespec="seconds"),
             request=req.model_dump(mode="json"),
             checkpoint={},
+            limit=DEEP_CALLS if req.deep else MAX_CALLS,
             calls=0,
             tokens=0,
             elapsed=0,
@@ -354,7 +360,7 @@ def control(sid: str, uid: str, action: Literal["pause", "resume", "cancel"], bo
             cfg = _connection(req.use_model, body.profile)
             if row["profile"] != cfg["profile"] and not body.transfer:
                 raise HTTPException(409, "请先确认将问题、摘要与步骤结果传给新配置")
-            if row["calls"] >= MAX_CALLS:
+            if row["calls"] >= row.get("limit", MAX_CALLS):
                 raise HTTPException(409, "已达模型调用上限，请开启新任务")
             meta = thread_info(db, sid)
             if meta["archived"] or req.project_id != meta["project"]:

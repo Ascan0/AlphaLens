@@ -1,6 +1,7 @@
 import { type ReactNode, useState } from 'react'
 import { BookOpen, FlaskConical, GitBranch } from 'lucide-react'
-import { Rule, pct } from './types'
+import { ResearchSummary, CaseDiscovery, type ResearchLog } from './Autonomy'
+import { Rule, pct, type Example } from './types'
 import { explain } from './phrasing'
 import type { Reading } from './Intelligence'
 
@@ -35,6 +36,7 @@ export type Option = {
   stress?: Trial
 }
 export type Study = {
+  autonomy?: ResearchLog
   spec: {
     objective: string
     themes: string[]
@@ -111,12 +113,16 @@ export function adoption(a: Reading, p: Option): Reading {
 }
 export function StudyView({
   data,
+  source,
+  adoptCases,
   fields,
   choose,
   research,
   quick,
 }: {
   data: Study
+  source: string
+  adoptCases?: (items: Example[], option: Option) => void
   fields: Record<string, string>
   choose?: (o: Option, train: boolean) => void
   research?: () => void
@@ -155,84 +161,93 @@ export function StudyView({
       {spec.themes.includes('base') && (
         <p className="muted">量价数据无法确认吸筹意图。以下阈值均可修改。</p>
       )}
+      {data.autonomy && (
+        <ResearchSummary
+          log={data.autonomy}
+          select={(id) => set(paths.findIndex((x) => x.id === id))}
+        />
+      )}
       {data.start && (
         <p className="muted">
+          {data.autonomy?.validation && '冻结后验证 · '}
           {data.start} 至 {data.end} · 每 {data.interval} 个交易日调仓
         </p>
       )}
       {!spec.issues.length && (
         <>
           <p className="muted">选择一列查看完整规则。横线表示没有可评数据。</p>
-          <div
-            className="studyMatrix"
-            style={{
-              gridTemplateColumns:
-                'minmax(65px,1fr) repeat(' + paths.length + ',minmax(0,1fr))',
-            }}
-          >
-            <span>方案</span>
-            {paths.map((x, i) => (
-              <button
-                key={x.id}
-                aria-pressed={idx === i}
-                onClick={() => set(i)}
-              >
-                <b>{x.id}</b>
-                {x.name}
-              </button>
-            ))}
-            {[
-              ['当日命中', ...paths.map((x) => x.count ?? '—')],
-              ...(data.full
-                ? [
-                    [
-                      '有效批次',
-                      ...paths.map((x) => x.metrics?.observed ?? '—'),
-                    ],
-                    [
-                      '可评笔数',
-                      ...paths.map((x) =>
-                        x.metrics
-                          ? x.metrics.evaluated + '/' + x.metrics.picked
-                          : '—',
-                      ),
-                    ],
-                    [
-                      '命中率',
-                      ...paths.map((x) =>
-                        x.metrics?.hit == null ? '—' : pct(x.metrics.hit),
-                      ),
-                    ],
-                    [
-                      '净收益',
-                      ...paths.map((x) =>
-                        x.metrics?.evaluated ? pct(x.metrics.net) : '—',
-                      ),
-                    ],
-                    [
-                      '最大回撤',
-                      ...paths.map((x) =>
-                        x.metrics?.evaluated ? pct(x.metrics.drawdown) : '—',
-                      ),
-                    ],
-                    [
-                      '成本加倍',
-                      ...paths.map((x) =>
-                        x.stress?.evaluated ? pct(x.stress.net) : '—',
-                      ),
-                    ],
-                  ]
-                : []),
-            ].flatMap((line) =>
-              line.map((x, i) => (
-                <span
-                  key={line[0] + '-' + i}
-                  className={i === idx + 1 ? 'selectedCol' : ''}
+          <div className="researchTable">
+            <div
+              className={'studyMatrix' + (paths.length > 3 ? ' expanded' : '')}
+              style={{
+                gridTemplateColumns:
+                  'minmax(65px,1fr) repeat(' + paths.length + ',minmax(0,1fr))',
+              }}
+            >
+              <span>方案</span>
+              {paths.map((x, i) => (
+                <button
+                  key={x.id}
+                  aria-pressed={idx === i}
+                  onClick={() => set(i)}
                 >
-                  {x}
-                </span>
-              )),
-            )}
+                  <b>{x.id}</b>
+                  {x.name}
+                </button>
+              ))}
+              {[
+                ['当日命中', ...paths.map((x) => x.count ?? '—')],
+                ...(data.full
+                  ? [
+                      [
+                        '有效批次',
+                        ...paths.map((x) => x.metrics?.observed ?? '—'),
+                      ],
+                      [
+                        '可评笔数',
+                        ...paths.map((x) =>
+                          x.metrics
+                            ? x.metrics.evaluated + '/' + x.metrics.picked
+                            : '—',
+                        ),
+                      ],
+                      [
+                        '命中率',
+                        ...paths.map((x) =>
+                          x.metrics?.hit == null ? '—' : pct(x.metrics.hit),
+                        ),
+                      ],
+                      [
+                        '净收益',
+                        ...paths.map((x) =>
+                          x.metrics?.evaluated ? pct(x.metrics.net) : '—',
+                        ),
+                      ],
+                      [
+                        '最大回撤',
+                        ...paths.map((x) =>
+                          x.metrics?.evaluated ? pct(x.metrics.drawdown) : '—',
+                        ),
+                      ],
+                      [
+                        '成本加倍',
+                        ...paths.map((x) =>
+                          x.stress?.evaluated ? pct(x.stress.net) : '—',
+                        ),
+                      ],
+                    ]
+                  : []),
+              ].flatMap((line) =>
+                line.map((x, i) => (
+                  <span
+                    key={line[0] + '-' + i}
+                    className={i === idx + 1 ? 'selectedCol' : ''}
+                  >
+                    {x}
+                  </span>
+                )),
+              )}
+            </div>
           </div>
           {data.full && (
             <small>
@@ -284,6 +299,17 @@ export function StudyView({
                 {x}
               </p>
             ))}
+            {data.autonomy && (
+              <CaseDiscovery
+                source={source}
+                log={data.autonomy}
+                adopt={
+                  adoptCases && !option.issues.length
+                    ? (items) => adoptCases(items, option)
+                    : undefined
+                }
+              />
+            )}
             {!option.issues.length && quick?.(option)}
             {choose && !option.issues.length && (
               <div className="row">

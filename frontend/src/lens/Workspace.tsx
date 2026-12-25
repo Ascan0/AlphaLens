@@ -1197,6 +1197,27 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                     : undefined
                 }
                 chooseStudy={chooseStudy}
+                adoptCases={(items, o, question) => {
+                  const cases = [
+                    ...s.cases,
+                    ...items.filter(
+                      (x) =>
+                        !s.cases.some(
+                          (c) => x.code === c.code && x.day === c.day,
+                        ),
+                    ),
+                  ]
+                  change({ rules: o.rules, join: 'all', cases })
+                  casesOpen(true)
+                  edit(true)
+                  ask([])
+                  input('')
+                  title('案例对照 · 方案 ' + o.id)
+                  saveLog([question, '采用研究正反例 · ' + o.id])
+                  tell([
+                    '已加入探索期正反例。排序与原研究不同，请重新选股并验证。',
+                  ])
+                }}
                 training={tab === 7 ? hint : undefined}
                 reload={reload}
                 job={{ ...job, name: job.name || '策略草稿', request: '' }}
@@ -1896,6 +1917,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                             <div key={i} className="spread">
                               <span>
                                 {c.like ? '喜欢' : '排除'}　{c.code}　{c.day}
+                                {c.known_on && ' · 冻结于 ' + c.known_on}
                               </span>
                               <button
                                 onClick={() =>

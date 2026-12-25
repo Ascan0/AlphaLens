@@ -3,6 +3,8 @@
 import re
 from dataclasses import dataclass
 
+from .retrieval import search
+
 REVISION = "1.4"
 ENGINE = "AlphaLens · engine.feature"
 QLIB = "https://qlib.readthedocs.io/en/latest/component/workflow.html"
@@ -122,8 +124,8 @@ def tags(text):
 
 def retrieve(text, extra=()):
     ids = dict.fromkeys([*tags(text), *extra])
-    return [
+    return search(text) + [
         dict(key=k, title=BY_KEY[k].title, note=BY_KEY[k].note, source=BY_KEY[k].source, revision=REVISION)
         for k in ids
         if k in BY_KEY
-    ][:12]
+    ][:8]
