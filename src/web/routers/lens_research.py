@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 
 from agent import llm, profiles
-from lens import assistant, lab
+from lens import assistant, attribution, lab, quotes
 from lens.engine import rank, relaxations
 from lens.knowledge import CARDS, retrieve
 from lens.ledger import compare
@@ -20,7 +20,7 @@ from lens.revision import describe
 from lens.rules import Strict
 from lens.specialists import Desk
 
-from .lens import Job, checked, guard, key, one, put, store
+from .lens import Job, checked, guard, key, one, panel, put, store
 from .lens_tracking import evidence
 
 router = APIRouter(prefix="/api/lens", dependencies=[Depends(guard)])
@@ -258,6 +258,16 @@ class Consult(Strict):
     model_ref: str | None = None
 
 
+@router.get("/attribution/{uid}")
+def paper_review(uid: str):
+    with store() as db:
+        d = one(db, "account", uid)
+    try:
+        return attribution.review(d, panel(d["source"]))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
 def prepare(req: Consult):
     job = req.job
     m, t = checked(job)
@@ -315,7 +325,13 @@ def prepare(req: Consult):
             message = (
                 f"当前训练草案为{algo}，{scope}，目标为{info.interval}日{objective}，每期取{info.count}只。"
                 f"训练占比 {opt.split}%，预计最多 {samples} 个到期验证批次。候选因子为{names}。"
-                + ("仅在训练段自动选至多四项。" if opt.auto else "使用所选因子。")
+                + (
+                    "仅在训练段挖掘新公式并按稳定性和相关性去重，最多选四项。"
+                    if opt.mine
+                    else "仅在训练段自动选至多四项。"
+                    if opt.auto
+                    else "使用所选因子。"
+                )
                 + "未启动训练。"
             )
             if samples < 2:
@@ -328,7 +344,11 @@ def prepare(req: Consult):
             if item["state"] == "done":
                 result = item["result"]
                 artifact = result["artifact"]
-                factors = "、".join(lab.NAMES[k] for k in artifact["columns"])
+                factors = "、".join(lab.model_names(artifact))
+                if mined := result.get("mining"):
+                    base = mined["comparison"]
+                    message += f"两组可评估样本分别为 {result['metrics']['valid']}/{result['metrics']['picked']} 和 {base['valid']}/{base['picked']}，实际持股和可评覆盖可能不同。"
+                    message += f"仅用训练期试算 {mined['generated']} 个组合公式。验证期相对原因子对照的成本后平均收益差 {(result['metrics']['mean'] - base['mean']) * 100:+.2f} 个百分点，多重尝试可能过拟合。"
                 message += f"实验采用 {artifact['interval']} 日周期，{artifact['samples']} 条样本，因子为{factors}。"
                 if item["job"]["snapshot"] != job.snapshot:
                     message += "该实验使用不同的行情快照。"
@@ -358,14 +378,11 @@ def prepare(req: Consult):
             a = one(db, "account", req.account)
         if not a.get("standalone") and (a["source"] != job.source or (req.version and a["version"] != req.version)):
             raise ValueError("模拟账户与当前策略或市场不符，请先打开对应版本")
-        if a.get("standalone"):
-            nav = a["curve"][-1][1]
-            return (
-                f"独立日线练习，仅按账户日期解读 · {a['source']} · {a['date']} · {a['state']}，"
-                f"持仓 {len(a['positions'])} 只，待处理 {len(a['pending'])} 笔，已成交 {sum(bool(o.get('filled')) for o in a['events'])} 笔，"
-                f"净收益 {nav / a['plan']['cash'] - 1:.2%}，最大回撤 {a['drawdown']:.2%}"
-            )
-        return f"{a['source']} · {a['date']} · {a['state']}，持仓 {len(a['positions'])} 只，待处理 {len(a['pending'])} 笔，最大回撤 {a['drawdown']:.2%}"
+        label = "独立日线练习，仅按账户日期解读" if a.get("standalone") else "策略模拟"
+        return (
+            f"{label} · {a['source']} · {a['date']} · {a['state']}，持仓 {len(a['positions'])} 只，待处理 {len(a['pending'])} 笔，"
+            + attribution.brief(attribution.review(a, panel(a["source"])))
+        )
 
     tools = dict(
         desk=Desk(m, t, job.plan, job.history),
@@ -383,6 +400,24 @@ def prepare(req: Consult):
     )
     if re.search("跟踪变化|跟踪结果|跟踪名单", req.text) and job.parent:
         tools["tracking"] = lambda _: evidence(job)
+    if req.text.strip() == "检查行情监控":
+
+        def monitor(_):
+            with store() as db:
+                items = records(db, "watch")
+            now = datetime.now(quotes.ZONE)
+            rows = [quotes.view(x, now) for x in items if x["active"]]
+            if not rows:
+                return "当前没有启用的行情订阅", False
+            counts = {label: sum(x["status"] == label for x in rows) for label in sorted({x["status"] for x in rows})}
+            detail = "、".join(f"{label} {n} 条" for label, n in counts.items())
+            alerts = sum(a["time"][:10] == now.date().isoformat() for x in rows for a in x["alerts"])
+            return (
+                f"北京时间 {now:%Y-%m-%d %H:%M:%S} · 腾讯行情 · 已启用 {len(rows)} 条，{detail}。"
+                f"以上规则保留的今日提醒 {alerts} 次。仅统计本地订阅状态，与历史观察日无关，不用于回测或交易。"
+            )
+
+        tools["monitor"] = monitor
     if req.version:
         tools["report"] = report
     if req.account:

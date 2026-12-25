@@ -3,6 +3,7 @@ import { Help, scoreText } from './Explain'
 import { ManualDesk, PracticeStart } from './Practice'
 import { StockDetail, WorkActions, type SymbolRef } from './Stock'
 import './trading.css'
+import { PaperReview, Monitor, useWatches } from './Monitoring'
 import { Option, adoption } from './Study'
 import {
   Conversation,
@@ -242,6 +243,22 @@ export function Workspace({ open }: { open: (s: string) => void }) {
   const [mode, choose] = useState('review'),
     [account, focus] = useState('')
   const [instrument, inspect] = useState<SymbolRef>()
+  const watches = useWatches()
+  const [monitorSeed, setMonitorSeed] = useState('')
+  const [readAlert, markRead] = useState(
+    () => localStorage.getItem('alpha-watch-read') || '',
+  )
+  const lastAlert =
+    watches.items
+      .flatMap((x) => x.alerts.map((a) => a.time))
+      .sort()
+      .at(-1) || ''
+  useEffect(() => {
+    if (tab === 5 && lastAlert > readAlert) {
+      markRead(lastAlert)
+      localStorage.setItem('alpha-watch-read', lastAlert)
+    }
+  }, [tab, readAlert, lastAlert])
   const [ticket, prepareTrade] = useState<SymbolRef>()
   const [caseDay, setCaseDay] = useState(''),
     [ticker, stock] = useState(''),
@@ -901,7 +918,17 @@ export function Workspace({ open }: { open: (s: string) => void }) {
     </div>
   )
   return (
-    <WorkActions.Provider value={{ open: inspect, trade, run: fromChatCard }}>
+    <WorkActions.Provider
+      value={{
+        open: inspect,
+        trade,
+        run: fromChatCard,
+        monitor: ({ code }) => {
+          setMonitorSeed(code)
+          show(5)
+        },
+      }}
+    >
       <div className="lens" aria-busy={!!busy}>
         {instrument && (
           <StockDetail
@@ -1024,6 +1051,11 @@ export function Workspace({ open }: { open: (s: string) => void }) {
               </button>
             </div>
           </header>
+          {lastAlert > readAlert && (
+            <button role="status" onClick={() => show(5)}>
+              行情提醒 · {lastAlert.slice(0, 19).replace('T', ' ')} · 查看自选股
+            </button>
+          )}
           {busy && (
             <div role="status" className="loading">
               {busy}…
@@ -1368,6 +1400,23 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                   <p className="muted">
                     记录加入时的收盘价与入选版本。仅保存在当前浏览器。
                   </p>
+                  <Monitor
+                    watches={watches}
+                    discuss={() => discuss('检查行情监控')}
+                    key={monitorSeed}
+                    seed={monitorSeed}
+                    codes={[
+                      ...stars
+                        .filter((x) => x.source !== 'demo')
+                        .map((x) => x.code),
+                      ...(d && d.source !== 'demo'
+                        ? Object.keys(d.positions)
+                        : []),
+                      ...(source !== 'demo' && scan
+                        ? scan.matches.map((x) => x.code)
+                        : []),
+                    ]}
+                  />
                   {!stars.length && (
                     <p>在候选名单点星号，就能把股票留在这里。</p>
                   )}
@@ -2947,6 +2996,11 @@ export function Workspace({ open }: { open: (s: string) => void }) {
                                 刷新
                               </button>
                             </div>
+                            <PaperReview
+                              key={d.id + d.rev}
+                              uid={d.id}
+                              discuss={() => discuss('模拟盘复盘归因')}
+                            />
                             {d.mode === 'manual' ? (
                               <ManualDesk
                                 key={d.id}

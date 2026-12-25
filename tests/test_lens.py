@@ -438,3 +438,21 @@ def test_earlier_history_is_opt_in_and_chart_only(client, monkeypatch):
     assert len(result["bars"]) == 52 and result["bars"][0]["date"] == "2023-12-29"
     assert client.get(base, params=args).json() == result
     assert m.at(0) != "2023-12-29" and result["snapshot"] == m.sid
+
+
+def test_manual_review_reconcile_partial_sale(client, panel):
+    a = practice_account(client, panel)
+    path = "/api/lens/attribution/" + a["id"]
+    assert not client.get(path).json()["rows"]
+    buy = push(client, a, "order", codes=["D064"], shares=200).json()
+    opened = push(client, buy, "step").json()
+    sell = push(client, opened, "order", codes=["D064"], side="sell", shares=100).json()
+    current = push(client, sell, "step").json()
+    info = client.get(path).json()
+    row = info["rows"][0]
+    assert info["fills"] == 2 and row["floating"] and row["realized"]
+    assert row["net"] == pytest.approx(current["curve"][-1][1] - a["cash"], abs=0.01)
+    with lens.store() as db:
+        current["cash"] += 500
+        lens.put(db, "account", current)
+    assert client.get(path).status_code == 422

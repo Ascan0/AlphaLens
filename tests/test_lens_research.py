@@ -193,12 +193,19 @@ def test_validation_accepts_exit_on_observation_day():
     assert result["periods"][-1]["maturity"] == m.at(339)
 
 
-def test_future_returns_do_not_change_training():
+@pytest.mark.parametrize("mine", [False, True])
+def test_future_returns_do_not_change_training(mine):
     data = sample()
 
     def train():
         return lab.train(
-            Market(data, "demo"), 430, Strategy(), TradePlan(), lab.Options(auto=True), "a" * 12, lambda _: None
+            Market(data, "demo"),
+            430,
+            Strategy(),
+            TradePlan(),
+            lab.Options(auto=not mine, mine=mine),
+            "a" * 12,
+            lambda _: None,
         )
 
     first = train()
@@ -976,3 +983,129 @@ def test_deep_pause_keeps_probes_and_decisions(client, monkeypatch):
     result = wait_task(client, sid)
     assert result["status"] == "done" and result["limit"] == 18
     assert len(seen) == 1 and len(result["result"]["study"]["autonomy"]["roles"]) == 8
+
+
+@pytest.mark.parametrize("algo", ["logistic", "tree"])
+def test_mined_artifact_round_trip(client, algo):
+    data = job()
+    req = dict(job=data, options=dict(mine=True, algorithm=algo), confirmed=True)
+    assert client.post("experiments", json=dict(req, options=dict(mine=True, columns=[1]))).status_code == 422
+    uid = client.post("experiments", json=req).json()["id"]
+    r = wait_result(client)["result"]
+    a = r["artifact"]
+    assert a["formulas"] and len(a["columns"]) <= 4
+    report = r["mining"]
+    assert report["generated"] == 96
+    assert report["comparison"]["picked"] == r["metrics"]["picked"]
+    assert lab.model_names(a) == report["selected"]
+    assert all(t["reason"] or (t["stability"] >= 0.6 and t["redundancy"] < 0.9) for t in report["trials"])
+    data["strategy"] = dict(rank="model", experiment=uid)
+    v = client.post("screen", json=data).json()["version"]["id"]
+    assert client.post("backtest", json=dict(version=v)).is_success
+    a = client.post("start", json=dict(version=v, nonce=str(uuid4()), confirmed=True, mode="auto", shadow=True)).json()
+    for _ in range(3):
+        a = client.post("account", json=dict(id=a["id"], rev=a["rev"], action="step")).json()
+    result = client.get("attribution/" + a["id"]).json()
+    totals = result["totals"]
+    c = result["contrast"]
+    assert c["net"] == pytest.approx(c["gross"] - c["fees"] - c["slip"])
+    assert c["net"] == pytest.approx(a["curve"][-1][1] - a["shadow"]["curve"][-1][1], abs=0.011)
+    assert result["fills"] > 0 and abs(result["rounding"]) < 0.01
+    assert totals["net"] == pytest.approx(totals["realized"] + totals["floating"])
+    assert totals["gross"] == pytest.approx(totals["net"] + totals["fees"] + totals["slip"])
+    out = team_task(client, "模拟盘复盘归因", account=a["id"], version=v, job=data)
+    assert "净损益" in out["trace"][0]["result"] and not out.get("study")
+
+
+def test_lessons_explicit_scope_and_no_lookahead(client):
+    pid = client.post("projects", json=dict(name="研究组")).json()["id"]
+    sid = "sessions/" + uuid4().hex
+    original = team_task(client, sid=sid, project_id=pid, deep=True)
+    uid = client.get(sid).json()[0]["id"]
+    assert client.post(sid + "/experience", json=dict(run=uid)).status_code == 422
+    body = dict(run=uid, confirmed=True)
+    item = client.post(sid + "/experience", json=body).json()
+    assert "双倍成本" in item["summary"] and FUZZY not in str(item)
+    assert client.post(sid + "/experience", json=body).json() == item
+    assert client.get("sessions/experiences/list?source=demo").json() == []
+    assert client.get("sessions/experiences/list?source=demo&project=" + pid).json() == [item]
+    opt = dict(experiences=[item["id"]])
+    req = dict(job=job(), text=FUZZY, mode="research", multi=True, **opt)
+    path = "sessions/" + uuid4().hex + "/tasks"
+    assert client.post(path, json=req).status_code == 422
+    assert client.post(path, json=dict(req, project_id=pid, job=dict(job(), source="hk"))).status_code == 422
+    past = dict(job(), asof=market("demo", None).at(429))
+    assert client.post(path, json=dict(req, project_id=pid, job=past)).status_code == 422
+    assert team_task(client, project_id=pid)["study"]["experiences"] == []
+    again = team_task(client, project_id=pid, deep=True, **opt)["study"]
+    assert again["experiences"] == opt["experiences"] and again["paths"] == original["study"]["paths"]
+    delete = "sessions/experiences/" + item["id"] + "/delete"
+    assert client.post(delete, json={}).status_code == 409
+    assert client.post(delete, json=dict(project=pid)).is_success
+    assert client.post(path, json=dict(req, project_id=pid)).status_code == 404
+
+
+def test_intraday_crossing_freshness_and_recovery():
+    from datetime import datetime, timedelta
+
+    from lens import quotes
+
+    now = datetime(2026, 12, 21, 10, 0, tzinfo=quotes.ZONE)
+    x = dict(symbol="sh600000", metric="price", threshold=12, op="gte", active=True, alerts=[])
+
+    def tick(price, offset, lag=0):
+        dt = now + timedelta(seconds=offset)
+        quotes.update(x, dict(price=price, time=(dt - timedelta(seconds=lag)).isoformat()), dt)
+        return quotes.view(x, dt)["status"]
+
+    assert "延迟" in tick(13, 0, 91) and not x["alerts"]
+    assert tick(12, 1) == "监控中"
+    tick(13, 2)
+    assert "时间倒退" in tick(9, 3, 2)
+    assert x["quote"]["price"] == 13
+    quotes.update(x, None, now + timedelta(seconds=3))
+    assert quotes.view(x, now)["status"] == "取价失败" and len(x["alerts"]) == 1
+    tick(13, 4)
+    tick(11, 5)
+    tick(12, 6)
+    assert len(x["alerts"]) == 2
+    tick(12, 86400)
+    assert len(x["alerts"]) == 3
+    assert "非连续" in tick(13, 86400 + 5400)
+    assert quotes.session("hk00700", now.replace(hour=11, minute=45))
+    assert not quotes.session("sh600000", now.replace(hour=11, minute=45))
+    assert not quotes.session("hk00700", now.replace(day=26))
+    assert not quotes.session("sz000001", now.replace(hour=12))
+
+
+def test_subscriptions_consent_and_pause_in_flight(client, monkeypatch):
+    from lens import quotes
+    from src.web.routers import lens_live
+
+    calls = []
+
+    def fetch(codes):
+        calls.append(codes)
+        return {}
+
+    monkeypatch.setattr(quotes, "fetch", fetch)
+    body = dict(symbol="00700", metric="change", op="lte", threshold=-2)
+    assert client.post("live", json=body).status_code == 422 and not calls
+    body.update(confirmed=True)
+    assert client.post("live", json=dict(body, symbol="600000,123")).status_code == 422
+    rule = client.post("live", json=body).json()[0]
+    assert calls == [{"hk00700"}] and rule["status"] == "取价失败"
+    assert client.post("live", json=body).status_code == 409
+    path = "live/" + rule["id"]
+    trace = team_task(client, "检查行情监控")["trace"]
+    assert trace[0]["tool"] == "monitor" and "00700" not in str(trace) and len(calls) == 1
+
+    def concurrent(_):
+        client.post(path + "/pause", json={})
+        return {"hk00700": dict(time="2026-12-21T10:00:00+08:00", price=200, change=-3)}
+
+    monkeypatch.setattr(quotes, "fetch", concurrent)
+    lens_live.poll(rule["id"])
+    after = client.get("live").json()[0]
+    assert not after["active"] and "quote" not in after and not after["alerts"]
+    assert client.post(path + "/delete", json={}).json() == []

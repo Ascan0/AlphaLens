@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 from pydantic import Field, model_validator
 
+from . import mining
 from .engine import EXTRA, FACTORS, cut, features, outcome
 from .rules import Strict, conflicts
 
@@ -28,12 +29,15 @@ class Options(Strict):
     algorithm: Literal["logistic", "tree"] = "logistic"
     columns: list[int] = Field(default_factory=lambda: list(range(9)), min_length=1, max_length=len(NAMES))
     auto: bool = False
+    mine: bool = False
     split: int = Field(default=70, ge=50, le=85)
     depth: int = Field(default=4, ge=2, le=7)
     regularization: float = Field(default=0.5, ge=0.01, le=10)
 
     @model_validator(mode="after")
     def valid(self):
+        if self.mine and len(self.columns) < 2:
+            raise ValueError("自动挖掘至少选择两个输入因子")
         if len(set(self.columns)) != len(self.columns) or not all(0 <= i < len(NAMES) for i in self.columns):
             raise ValueError("请检查因子编号")
         return self
@@ -44,8 +48,13 @@ def matrix(m, t):
     return np.column_stack([x, x[:, 0] / (1 + x[:, 1]), x[:, 3] / (1 + x[:, 5]), x[:, 0] * x[:, 2]])
 
 
+def model_names(model):
+    names = NAMES + [mining.name(NAMES, e) for e in model.get("formulas", [])]
+    return [names[i] for i in model["columns"]]
+
+
 def score(x, model):
-    a = x[:, model["columns"]]
+    a = mining.expand(x, model.get("formulas", []))[:, model["columns"]]
     ok = np.isfinite(a).all(1)
     out = np.full(len(x), np.nan)
     a = a[ok]
@@ -149,6 +158,7 @@ def train(m, end, s, p, opt, uid, progress):
     weights = []
     dates = []
     correlations = []
+    returns = []
     for i, t in enumerate(train_dates):
         if i % 5 == 0:
             progress(f"训练样本 {i + 1}/{len(train_dates)}")
@@ -157,6 +167,8 @@ def train(m, end, s, p, opt, uid, progress):
         if ok.sum() < 2:
             continue
         xx.append(x[ok])
+        if opt.mine:
+            returns.append(r[ok])
         yy.append(r[ok] > target)
         weights.extend([1 / ok.sum()] * int(ok.sum()))
         dates.append(t)
@@ -166,10 +178,19 @@ def train(m, end, s, p, opt, uid, progress):
     progress("仅在训练期内筛选因子并拟合模型")
     avg = np.mean(correlations, axis=0)
     cols = opt.columns
-    if opt.auto:
+    if opt.auto and not opt.mine:
         cols = [cols[i] for i in np.argsort(-abs(avg), kind="stable")[:4]]
     y = np.concatenate(yy)
-    state = estimate(np.concatenate(xx), y, np.asarray(weights), opt, cols)
+    original = np.concatenate(xx)
+    w = np.asarray(weights)
+    formulas = []
+    report = None
+    control = None
+    if opt.mine:
+        control_cols = [opt.columns[i] for i in np.argsort(-abs(avg), kind="stable")[:4]]
+        control = dict(algorithm=opt.algorithm, columns=control_cols, **estimate(original, y, w, opt, control_cols))
+        cols, formulas, report = mining.mine(xx, returns, opt.columns, NAMES, ic, progress)
+    state = estimate(mining.expand(original, formulas), y, w, opt, cols)
     model = dict(
         id=uid,
         source=m.source,
@@ -180,12 +201,19 @@ def train(m, end, s, p, opt, uid, progress):
         valid_from=m.at(split),
         **state,
     )
+    if opt.mine:
+        model["formulas"] = [list(e) for e in formulas]
+        report["selected"] = model_names(model)
+        report["control"] = model_names(control)
     progress("固定模型参数，检验后续交易日")
     periods = []
     for t in test_dates:
         x, r, target, eligible = batch(t)
         scores = score(x, model)
         candidates = np.flatnonzero(eligible & np.isfinite(scores) & np.isfinite(x[:, 0]))
+        if control:
+            reference = score(x, control)
+            candidates = candidates[np.isfinite(reference[candidates])]
         if not len(candidates):
             continue
 
@@ -200,6 +228,9 @@ def train(m, end, s, p, opt, uid, progress):
             dict(day=m.at(t), maturity=m.at(t + h + 1), rank_ic=corr, model=top(scores), baseline=top(x[:, 0]))
         )
 
+        if control:
+            periods[-1]["control"] = top(reference)
+
     def summarize(name):
         totals = {k: sum(row[name][k] for row in periods) for k in ("valid", "picked", "hits", "net")}
         n = totals["valid"]
@@ -207,7 +238,10 @@ def train(m, end, s, p, opt, uid, progress):
             raise ValueError("可评估的验证批次不足，请放宽条件或提高单股预算")
         return dict(hit=totals["hits"] / n, mean=totals["net"] / n, valid=n, picked=totals["picked"])
 
+    if report:
+        report["comparison"] = summarize("control")
     return dict(
+        mining=report,
         artifact=model,
         train_start=m.at(dates[0]),
         train_end=m.at(dates[-1]),

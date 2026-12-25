@@ -362,6 +362,16 @@ export function MemoryControl({
   )
 }
 
+type Lesson = {
+  id: string
+  run: string
+  asof: string
+  start: string
+  interval: number
+  snapshot: string
+  summary: string
+  rules: { id: string; rules: Rule[] }[]
+}
 type Run = {
   files?: string[]
   id: string
@@ -548,6 +558,31 @@ export function Conversation({
   const running = active(latest)
   const locked = running || latest?.status === 'paused'
   const base = 'sessions/' + sid
+  const [lessons, setLessons] = useState<Lesson[]>([])
+  const [picked, setPicked] = useState<string[]>([])
+  useEffect(() => {
+    let live = true
+    setLessons([])
+    setPicked([])
+    if (lib.ready)
+      call<Lesson[]>(
+        'sessions/experiences/list?' +
+          new URLSearchParams({ project: lib.pid, source: job.source }),
+      )
+        .then((items) => {
+          if (live) setLessons(items)
+        })
+        .catch((e) => {
+          if (live) fail(e.message)
+        })
+    return () => {
+      live = false
+    }
+  }, [lib.ready, lib.pid, job.source, job.asof, sid])
+  useEffect(() => {
+    if (!multi || mode !== 'research') setPicked([])
+  }, [multi, mode])
+
   const enabled = !!(cfg?.configured ?? configured) && remote
   const previous = rows.filter((x) => x.status === 'done').slice(-4)
   const destination =
@@ -654,6 +689,8 @@ export function Conversation({
         '查看训练条件',
         '分析回测',
         '检查模拟盘',
+        '模拟盘复盘归因',
+        '检查行情监控',
       ].includes(text)
     void act(async () => {
       await call(base + '/tasks', {
@@ -668,12 +705,14 @@ export function Conversation({
         context,
         use_model: enabled,
         mode,
+        experiences: compare ? picked : [],
         multi: compare,
         deep: compare && deep,
         profile: cfg?.active || '',
         carry,
         transfer: cross,
       })
+      setPicked([])
       if (q.trim() === text) {
         sessionStorage.removeItem('alpha-prompt-' + sid)
         input('')
@@ -843,6 +882,27 @@ export function Conversation({
                 : undefined
             }
           />
+        )}
+        {a?.study?.full && r.status === 'done' && r.source === job.source && (
+          <button
+            disabled={pending || lessons.some((x) => x.run === r.id)}
+            onClick={() =>
+              void act(async () => {
+                const lesson = await call<Lesson>(base + '/experience', {
+                  run: r.id,
+                  confirmed: true,
+                })
+                setLessons((xs) => [
+                  lesson,
+                  ...xs.filter((x) => x.id !== lesson.id),
+                ])
+              })
+            }
+          >
+            {lessons.some((x) => x.run === r.id)
+              ? '已保存到研究经验库'
+              : '保存研究经验'}
+          </button>
         )}
         {a?.study && !same && (
           <p className="warning">
@@ -1381,6 +1441,73 @@ export function Conversation({
         <p className="warning" role="alert">
           {error}
         </p>
+      )}
+      {mode === 'research' && multi && (
+        <details className="p1Box">
+          <summary>研究经验库 · 已选 {picked.length} / 3</summary>
+          <p className="muted">
+            只显示当前项目与市场的记录。手动勾选后，仅用于本次多假设研究的最终复核。启用模型会向所选服务发送勾选的规则和汇总。
+          </p>
+          {!lessons.length && <p>完成研究后，点结果下方的「保存研究经验」。</p>}
+          <div className="p1List">
+            {lessons.map((x) => (
+              <article key={x.id}>
+                <div className="spread">
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={picked.includes(x.id)}
+                      disabled={
+                        x.asof > job.asof ||
+                        (!picked.includes(x.id) && picked.length >= 3)
+                      }
+                      onChange={(e) =>
+                        setPicked(
+                          e.target.checked
+                            ? [...picked, x.id]
+                            : picked.filter((i) => i !== x.id),
+                        )
+                      }
+                    />
+                    {x.start} 至 {x.asof} · {x.interval} 日调仓{' '}
+                    {x.asof > job.asof ? ' · 晚于观察日' : ''}
+                  </label>
+                  <button
+                    disabled={pending}
+                    onClick={() => {
+                      if (
+                        confirm(
+                          '从经验库删除这条记录？已完成的研究保留原复核结果。',
+                        )
+                      )
+                        void act(async () => {
+                          await call(
+                            'sessions/experiences/' + x.id + '/delete',
+                            { project: lib.pid },
+                          )
+                          setPicked(picked.filter((i) => i !== x.id))
+                          setLessons(lessons.filter((i) => i.id !== x.id))
+                        })
+                    }}
+                  >
+                    删除
+                  </button>
+                </div>
+                <p>{x.summary}</p>
+                <details>
+                  <summary>原始条件 · {x.snapshot}</summary>
+                  {x.rules.map((p) => (
+                    <p key={p.id}>
+                      {p.id} ·{' '}
+                      {p.rules.map((r) => explain(r, fields)).join('，') ||
+                        '无附加条件'}
+                    </p>
+                  ))}
+                </details>
+              </article>
+            ))}
+          </div>
+        </details>
       )}
       <div className="talkFoot">
         {mode === 'research' ? (

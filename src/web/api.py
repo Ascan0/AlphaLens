@@ -108,6 +108,15 @@ async def lifespan(app: FastAPI):
             except Exception:
                 logger.exception("本机策略跟踪检查失败")
 
+    def monitor_quotes():
+        while not cancel.wait(15):
+            try:
+                _live_lens_router.poll()
+            except Exception:
+                logger.exception("检查订阅报价失败")
+
+    if not _demo_mode():
+        threading.Thread(target=monitor_quotes, daemon=True).start()
     threading.Thread(target=monitor_tracking, daemon=True).start()
     threading.Thread(target=monitor_paper, daemon=True).start()
     try:
@@ -399,6 +408,7 @@ async def get_update_status():
 from .routers import agent as _agent_router
 from .routers import data as _data_router
 from .routers import lens as _lens_router
+from .routers import lens_live as _live_lens_router
 from .routers import lens_projects as _projects_lens_router
 from .routers import lens_research as _research_lens_router
 from .routers import lens_tasks as _tasks_lens_router
@@ -412,6 +422,7 @@ from .routers import screen as _screen_router
 app.include_router(_lens_router.router)
 app.include_router(_research_lens_router.router)
 app.include_router(_tasks_lens_router.router)
+app.include_router(_live_lens_router.router)
 app.include_router(_tracking_lens_router.router)
 app.include_router(_projects_lens_router.router)
 app.include_router(_paper_router.router)

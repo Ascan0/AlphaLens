@@ -20,6 +20,7 @@ export type LabHint = {
 type Options = {
   algorithm: string
   auto: boolean
+  mine?: boolean
   split: number
   columns: number[]
   depth: number
@@ -33,6 +34,19 @@ export type Experiment = {
   message: string
   created: string
   result?: {
+    mining?: {
+      generated: number
+      selected: string[]
+      control: string[]
+      comparison: Metric
+      trials: {
+        name: string
+        reason: string
+        ic: number
+        stability: number
+        redundancy: number
+      }[]
+    }
     artifact: {
       columns: number[]
       samples: number
@@ -356,14 +370,26 @@ export function Laboratory({
               <label>
                 因子选择
                 <select
-                  value={opt.auto ? 'auto' : 'manual'}
-                  onChange={(e) => patch({ auto: e.target.value === 'auto' })}
+                  value={opt.mine ? 'mine' : opt.auto ? 'auto' : 'manual'}
+                  onChange={(e) =>
+                    patch({
+                      mine: e.target.value === 'mine',
+                      auto: e.target.value === 'auto',
+                    })
+                  }
                 >
                   <option value="manual">使用全部勾选项</option>
                   <option value="auto">按训练期相关性取前 4</option>
+                  <option value="mine">自动挖掘新公式</option>
                 </select>
               </label>
             </div>
+            {opt.mine && (
+              <p className="muted">
+                至少勾选两项。只在训练期组合最多 96
+                个新公式，去重后保留至多四项，再与基础因子模型对照。
+              </p>
+            )}
             <button onClick={() => show('factors')}>
               <BookOpen />
               选择因子 · {opt.columns.length} / {registry.names.length}
@@ -436,6 +462,7 @@ export function Laboratory({
                 working ||
                 !title.trim() ||
                 !opt.columns.length ||
+                (opt.mine && opt.columns.length < 2) ||
                 valid < 2 ||
                 !days ||
                 horizon < 2 ||
@@ -588,6 +615,46 @@ export function Laboratory({
                   <p className="muted">
                     命中率和成本后均值仅统计可成交的到期样本。验证期短或覆盖不全时，表现可能失真。不能据此承诺未来收益。
                   </p>
+                  {result.mining && (
+                    <section className="p1Box">
+                      <h3>新公式验证 · 共尝试 {result.mining.generated} 个</h3>
+                      <p>同一验证区间 · 命中率 / 成本后平均收益 / 可评样本</p>
+                      <p>
+                        挖掘模型　{pct(result.metrics.hit)} /{' '}
+                        {pct(result.metrics.mean)} / {result.metrics.valid} /{' '}
+                        {result.metrics.picked}
+                      </p>
+                      <p>
+                        基础因子　{pct(result.mining.comparison.hit)} /{' '}
+                        {pct(result.mining.comparison.mean)} /{' '}
+                        {result.mining.comparison.valid} /{' '}
+                        {result.mining.comparison.picked}
+                      </p>
+                      <p className="muted">
+                        对照模型使用相同算法与训练样本，按训练期平均秩相关的绝对值选前四项。两组持股和可评覆盖可能不同，反复筛选会增加过拟合风险。
+                      </p>
+                      <details>
+                        <summary>入选公式与淘汰原因</summary>
+                        <p>对照因子 · {result.mining.control.join('、')}</p>
+                        <p>
+                          按平均 Rank IC 绝对值 × 同向批次占比排名。同向不足 60%
+                          或与已入选项的抽样相关系数绝对值达 0.90 时剔除。
+                        </p>
+                        <div className="p1List">
+                          {result.mining.trials.map((x) => (
+                            <p key={x.name}>
+                              <b>{x.reason || '入选'}</b> · {x.name}
+                              <br />
+                              <small>
+                                IC {x.ic.toFixed(3)} · 同向 {pct(x.stability)} ·
+                                最高相关 {x.redundancy.toFixed(2)}
+                              </small>
+                            </p>
+                          ))}
+                        </div>
+                      </details>
+                    </section>
+                  )}
                   <details>
                     <summary>因子贡献与分期验证</summary>
                     <p>
@@ -595,21 +662,35 @@ export function Laboratory({
                       <Help label="Rank IC" /> ·{' '}
                       {result.artifact.weights ? '标准化系数' : '树的重要性'}
                     </p>
-                    {current.options.columns.map((c, i) => {
-                      const idx = result.artifact.columns.indexOf(c)
-                      return (
-                        <div className="spread" key={c}>
-                          <span>{registry.names[c]}</span>
-                          <span>
-                            {result.ic[i].toFixed(3)}　/　
-                            {idx === -1
-                              ? '未选'
-                              : (result.artifact.weights ??
-                                  result.artifact.importance)![idx].toFixed(3)}
-                          </span>
-                        </div>
-                      )
-                    })}
+                    {result.mining?.selected.map((name, i) => (
+                      <p key={name}>
+                        {name} ·{' '}
+                        {result
+                          .mining!.trials.find((x) => x.name === name)
+                          ?.ic.toFixed(3)}{' '}
+                        /{' '}
+                        {(result.artifact.weights ??
+                          result.artifact.importance)![i].toFixed(3)}
+                      </p>
+                    ))}
+                    {!result.mining &&
+                      current.options.columns.map((c, i) => {
+                        const idx = result.artifact.columns.indexOf(c)
+                        return (
+                          <div className="spread" key={c}>
+                            <span>{registry.names[c]}</span>
+                            <span>
+                              {result.ic[i].toFixed(3)}　/　
+                              {idx === -1
+                                ? '未选'
+                                : (result.artifact.weights ??
+                                    result.artifact.importance)![idx].toFixed(
+                                    3,
+                                  )}
+                            </span>
+                          </div>
+                        )
+                      })}
                     {result.periods.map((x) => (
                       <p key={x.day}>
                         {x.day} → {x.maturity}　Rank IC{' '}

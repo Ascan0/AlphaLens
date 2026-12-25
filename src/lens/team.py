@@ -242,6 +242,11 @@ def run(text, current, memories, use_model, context, tools, mode, state, tick, a
     docs = retrieve(text, extra)
     if deep:
         docs = list({d["key"]: d for d in [*docs, *deep.pop("knowledge")]}.values())
+    lessons = tools.get("lessons", [])
+    for lesson in lessons:
+        flags.append(
+            f"仅复核引用 · {lesson['asof']} · {lesson['interval']} 日调仓 · {lesson['summary']}。历史区间可能重叠，不能作为独立验证。"
+        )
     review = None
     if full and use_model and not spec["issues"] and any(x.get("metrics") for x in rows):
         tick("独立复核 · 搜索反证和遗漏")
@@ -264,10 +269,12 @@ def run(text, current, memories, use_model, context, tools, mode, state, tick, a
                 state["challenge"] = ask(
                     "你是独立研究审核员。检查代理假设是否契合原意，寻找样本、成本和市场反证。"
                     "只依据给定数据，用中文描述，严禁推断主力意图、交易建议、保证收益或自动选出最优。"
-                    "不要重述数字，定量结果由程序直接展示。提出一个能区分假设的问题。偏好不是证据。",
+                    "不要重述数字，定量结果由程序直接展示。提出一个能区分假设的问题。偏好不是证据。lessons 是用户选定的历史对照，只用于提出反证，禁止混算或据此推荐。",
                     dict(
                         question=text,
                         alternatives=evidence,
+                        training=stage.records.get("lab", {}).get("summary") if current.experiment else None,
+                        lessons=lessons,
                         warnings=flags,
                         audit=stage.records.get("correlations", {}).get("data", {}),
                         market=stage.records["market"]["summary"],
@@ -338,6 +345,7 @@ def run(text, current, memories, use_model, context, tools, mode, state, tick, a
         mode="model" if use_model else "local",
         study=dict(
             autonomy=deep,
+            experiences=[x["id"] for x in lessons],
             spec=spec,
             paths=rows,
             flags=flags,

@@ -15,7 +15,7 @@ from agent import llm
 from lens import assistant, team
 from lens.rules import Strategy, Strict
 
-from .lens import guard, key, put, store
+from .lens import guard, key, one, put, store
 from .lens_projects import Thread, active, attachments
 from .lens_research import Consult, prepare, records
 
@@ -28,6 +28,7 @@ DEEP_CALLS = 18
 
 
 class Task(Consult):
+    experiences: list[str] = Field(default_factory=list, max_length=3)
     deep: bool = False
     project_id: str = ""
     files: list[str] = Field(default_factory=list, max_length=3)
@@ -109,6 +110,107 @@ def _view(row):
     )
 
 
+class SaveLesson(Strict):
+    run: str
+    confirmed: Literal[True]
+
+
+class RemoveLesson(Strict):
+    project: str = ""
+
+
+@router.post("/{sid}/experience")
+def save_lesson(sid: str, body: SaveLesson):
+    with _gate, store() as db:
+        row = next((r for r in _rows(db, sid) if r["id"] == body.run), None)
+        meta = thread_info(db, sid)
+        pid = meta["project"]
+        if pid:
+            active(db, pid)
+        if not row or row["status"] != "done" or meta["archived"] or row["request"].get("project_id", "") != pid:
+            raise HTTPException(409, "请在原项目中选择已完成的研究")
+        study = row["result"].get("study") or {}
+        if not study.get("full"):
+            raise HTTPException(422, "请先完成多假设研究")
+        for x in records(db, "experience"):
+            if x["run"] == body.run:
+                return x
+        job = row["request"]["job"]
+        lines = []
+        for path in study["paths"]:
+            stress = path.get("stress") or {}
+            base = path.get("metrics") or {}
+            if stress.get("evaluated") and base.get("evaluated") and not path["issues"]:
+                note = f"净收益 {base['net']:.2%}，双倍成本 {stress['net']:.2%}"
+                note += f"，可评 {base['evaluated']}/{base['picked']} 笔"
+                if base["net"] > 0 >= stress["net"]:
+                    note += "，加倍成本后不再盈利"
+                if stress.get("stopped") or base.get("stopped"):
+                    note += "，提前终止"
+            else:
+                note = "缺少可比样本或存在条件冲突"
+            lines.append(f"{path['id']}（{path.get('count', 0)} 只）{note}")
+        for trial in (study.get("autonomy") or {}).get("rounds", []):
+            delta = trial.get("validation_delta")
+            label = (
+                "验证不足"
+                if delta is None
+                else f"验证期双倍成本净收益变化 {delta:+.2%}" + ("，未改善" if delta <= 0 else "，仍需独立复验")
+            )
+            lines.append(f"{trial['parent']} → {trial['id']} {label}")
+        item = dict(
+            id=key(),
+            project=pid,
+            sid=sid,
+            run=body.run,
+            source=job["source"],
+            snapshot=job["snapshot"],
+            start=study.get("start"),
+            asof=job["asof"],
+            interval=study["interval"],
+            created=datetime.now().isoformat(timespec="seconds"),
+            summary="；".join(lines),
+            rules=[dict(id=p["id"], rules=p["rules"]) for p in study["paths"]],
+        )
+        put(db, "experience", item)
+        return item
+
+
+@router.get("/experiences/list")
+def list_lessons(source: str, project: str = ""):
+    with store() as db:
+        if project:
+            active(db, project)
+        return [x for x in records(db, "experience") if x["project"] == project and x["source"] == source]
+
+
+@router.post("/experiences/{uid}/delete")
+def delete_lesson(uid: str, body: RemoveLesson):
+    with store() as db:
+        if body.project:
+            active(db, body.project)
+        if one(db, "experience", uid)["project"] != body.project:
+            raise HTTPException(409, "经验不在当前项目")
+        db.execute("DELETE FROM records WHERE kind='experience' AND id=?", (uid,))
+    return dict(ok=True)
+
+
+def _lessons(db, req):
+    if not req.experiences:
+        return []
+    if req.mode != "research" or not req.multi or len(set(req.experiences)) != len(req.experiences):
+        raise HTTPException(422, "仅多假设研究可附加不重复的经验")
+    if req.project_id:
+        active(db, req.project_id)
+    out = []
+    for uid in req.experiences:
+        x = one(db, "experience", uid)
+        if x["project"] != req.project_id or x["source"] != req.job.source or x["asof"] > req.job.asof:
+            raise HTTPException(422, "经验与项目、市场或观察日不符")
+        out.append({k: x[k] for k in ("id", "asof", "start", "interval", "summary", "rules", "snapshot")})
+    return out
+
+
 def _authorized(req, db=None):
     try:
         if db is None:
@@ -122,6 +224,8 @@ def _authorized(req, db=None):
         raise HTTPException(422, str(exc)) from None
     # A changed/deleted preference invalidates derived context, even with the same ID.
     material = [req.context.model_dump(), selected, req.job.source, req.job.asof, req.job.snapshot]
+    if req.experiences:
+        material.append(_lessons(db, req))
     if req.account:
         material.append(req.account)
     if req.version or req.model_ref or req.job.parent:
@@ -208,6 +312,9 @@ def _execute(row, req, selected, cfg, history, signal, files):
 
     try:
         context, tools = prepare(req)
+        if req.experiences:
+            with store() as db:
+                tools["lessons"] = _lessons(db, req)
         if files:
             context["references"] = files
         context.update(history=[_summary(r) for r in history], mode=req.mode, deep=req.deep)

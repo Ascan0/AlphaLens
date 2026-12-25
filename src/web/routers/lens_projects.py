@@ -89,10 +89,10 @@ def save_project(body: Folder):
 def delete_project(pid: str):
     with store() as db:
         p = one(db, "project", pid)
-        if any(x["project"] == pid for kind in ("thread", "reference") for x in records(db, kind)) or any(
+        if any(x["project"] == pid for kind in ("thread", "reference", "experience") for x in records(db, kind)) or any(
             m["project"] == p["name"] for m in records(db, "memory")
         ):
-            raise HTTPException(409, "项目中仍有对话、文件或记忆。请先移出或删除，或将整个项目归档。")
+            raise HTTPException(409, "项目中仍有对话、文件、研究经验或记忆。请先移出或删除，或将整个项目归档。")
         db.execute("DELETE FROM records WHERE kind='project' AND id=?", (pid,))
     return dict(ok=True)
 

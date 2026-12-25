@@ -15,6 +15,7 @@ export type SymbolRef = {
 }
 export const WorkActions = createContext<{
   open: (ref: SymbolRef) => void
+  monitor: (ref: SymbolRef) => void
   trade: (ref: SymbolRef) => void
   run: (
     strategy: Strategy,
@@ -234,6 +235,17 @@ export function StockDetail({
           >
             模拟交易
           </button>
+          {source !== 'demo' && (
+            <button
+              disabled={!data}
+              onClick={() => {
+                close()
+                actions.monitor({ source, code })
+              }}
+            >
+              设置行情提醒
+            </button>
+          )}
           <button onClick={close} aria-label="关闭个股详情">
             <X />
           </button>

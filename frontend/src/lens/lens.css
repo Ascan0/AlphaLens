@@ -1090,3 +1090,18 @@
     padding: 7px 9px;
   }
 }
+
+.lens .p1Box {
+  margin: 14px 0;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  font-size: 14px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.lens .p1Box h3 { margin-top: 0; }
+.lens .p1Box article { padding: 12px 0; border-top: 1px solid var(--line); }
+.lens .p1Box form { margin: 12px 0; flex-wrap: wrap; }
+.lens .p1List { max-height: 330px; overflow: auto; margin: 10px 0; }
+.lens .p1Box .spread { flex-wrap: wrap; }

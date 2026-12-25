@@ -14,7 +14,7 @@ from .revision import revision
 from .rules import FIELDS, Intent, Proposal, Strategy, Strict, conflicts, local_parse
 from .semantics import needs_study
 
-Tool = Literal["draft", "coverage", "preview", "cases", "lab", "report", "paper", "tracking", "answer"]
+Tool = Literal["draft", "coverage", "preview", "cases", "lab", "report", "paper", "tracking", "monitor", "answer"]
 LABELS = {
     "draft": "起草筛选条件",
     "coverage": "检查行情覆盖",
@@ -24,6 +24,7 @@ LABELS = {
     "report": "读取已选回测",
     "tracking": "核对日线跟踪变化",
     "paper": "读取已选模拟账户",
+    "monitor": "检查订阅报价时效",
     "answer": "解释研究问题",
     "diagnose": "排查选股条件",
     "trial": "临时回测",
@@ -163,6 +164,14 @@ def run(text, current, memories, use_model, draft_only, context, tools, *, mode=
             used=[],
             mode="local",
         )
+    direct = None
+    if not draft_only:
+        if text.strip() in {"检查模拟盘", "模拟盘复盘归因"} or (
+            "paper" in tools and re.search("模拟盘.*(归因|复盘)|复盘.*模拟盘", text)
+        ):
+            direct = "paper"
+        elif text.strip() == "检查行情监控":
+            direct = "monitor"
     track = bool(re.search("跟踪变化|跟踪结果|跟踪名单", text)) and not draft_only
     edit = revision(context.get("edit") or text, current) if mode != "ask" else None
     cards = retrieve(text)
@@ -172,6 +181,7 @@ def run(text, current, memories, use_model, draft_only, context, tools, *, mode=
         mode != "ask"
         and not edit
         and not track
+        and not direct
         and "desk" in tools
         and not context.get("selected")
         and "plan" not in state
@@ -181,7 +191,9 @@ def run(text, current, memories, use_model, draft_only, context, tools, *, mode=
         return team.run(text, current, memories, use_model, context, tools, mode, state, tick, ask)
     if "plan" not in state:
         tick("理解目标，规划步骤")
-        if track:
+        if direct:
+            task = Plan(tools=[direct])
+        elif track:
             task = Plan(tools=["tracking"])
         elif edit:
             task = Plan(tools=["draft"] if draft_only else ["draft", "preview"], proposal=edit[0])
@@ -211,7 +223,7 @@ def run(text, current, memories, use_model, draft_only, context, tools, *, mode=
         if "draft" in steps:
             steps.remove("draft")
             steps.insert(0, "draft")
-        if mode == "research" and not track:
+        if mode == "research" and not track and not direct:
             if "draft" in steps and "report" not in tools and "report" in steps:
                 steps.remove("report")
             steps = list(dict.fromkeys(["coverage", *steps, "preview"]))
@@ -269,7 +281,7 @@ def run(text, current, memories, use_model, draft_only, context, tools, *, mode=
             if name == "trial" and ok:
                 steps.append("stress")
             if len(trace) == len(steps) and name != "verify":
-                if use_model and not state.get("reviewed"):
+                if use_model and not direct and not state.get("reviewed"):
                     tick("根据证据检查是否需要补充研究")
                     available = [
                         k for k in tools if k not in steps and k in Followup.model_fields["tool"].annotation.__args__
