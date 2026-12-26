@@ -22,6 +22,7 @@ export type Options = {
   algorithm: string
   auto: boolean
   mine?: boolean
+  affordable?: boolean
   split: number
   columns: number[]
   depth: number
@@ -38,6 +39,7 @@ export type Experiment = {
     rolling?: {
       code: string
       campaign: string
+      amendments?: string
       conclusion: string
       folds: number
     }
@@ -467,6 +469,17 @@ export function Laboratory({
             </button>
             <details>
               <summary>模型参数与交易成本</summary>
+              <label>
+                <input
+                  type="checkbox"
+                  checked={!!opt.affordable}
+                  onChange={(e) => patch({ affordable: e.target.checked })}
+                />
+                按信号日一手预算筛选
+              </label>
+              <p className="muted">
+                按收盘价、每手股数、滑点和佣金估算是否能买入一手。次日开盘价变化可能导致无法成交。
+              </p>
               {opt.algorithm === 'tree' ? (
                 <label>
                   最大深度
@@ -660,10 +673,18 @@ export function Laboratory({
                   ? '成本后盈利'
                   : '跑赢中位数'}
               </p>
+              {current.options.affordable && (
+                <p>
+                  模型训练和选股均启用信号日一手预算筛选，按当前交易计划估算。
+                </p>
+              )}
               {result?.rolling && (
                 <div className="p1Box">
                   <strong>{result.rolling.code} 组 · 固定模型</strong>
                   <p>{result.rolling.conclusion}</p>
+                  {result.rolling.amendments && (
+                    <p>{result.rolling.amendments}</p>
+                  )}
                   <p>
                     以下指标和用于选股的模型仅对应最后一段。复用配置会重新进行单次训练。
                   </p>

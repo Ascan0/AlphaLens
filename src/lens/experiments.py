@@ -6,7 +6,7 @@ from typing import Literal
 import numpy as np
 from pydantic import Field
 
-from . import lab, mining
+from . import iteration, lab, mining
 from .engine import cut, outcome
 from .rules import Strict
 
@@ -15,6 +15,7 @@ class Research(Strict):
     goal: str = Field(default="检验排序在不同阶段的稳定性", min_length=1, max_length=400)
     folds: int = Field(default=3, ge=3, le=5)
     history: Literal["expanding", "fixed"] = "expanding"
+    iterations: int = Field(default=0, ge=0, le=2)
     use_model: bool = False
     profile: str = Field(default="", max_length=80)
 
@@ -32,6 +33,8 @@ class Review(Strict):
 
 
 def windows(end, h, split, research):
+    if research.iterations > research.folds - 2:
+        raise ValueError("两轮迭代至少需要四段，最后一段必须保留复验")
     first = (end + 1) * split // 100
     # Signal at t, entry at t+1, exit at t+h+1. Last exit precedes next block.
     dates = list(range(first, end - h - (research.folds - 1), h + 1))
@@ -56,7 +59,12 @@ def windows(end, h, split, research):
 
 def label(opt):
     alg = f"逻辑回归 C={opt.regularization:g}" if opt.algorithm == "logistic" else f"决策树 深度 {opt.depth}"
-    return alg + " · " + ("挖掘" if opt.mine else "相关性" if opt.auto else "全选")
+    return (
+        alg
+        + " · "
+        + ("挖掘" if opt.mine else "相关性" if opt.auto else "全选")
+        + (" · 一手预算" if opt.affordable else "")
+    )
 
 
 def design(opt, job, req, ask, report):
@@ -137,9 +145,10 @@ def diagnose(m, job, blocks, entries, progress):
     expr = {}
     for i, (_, _, signals) in enumerate(blocks):
         for arm in entries:
-            if len(arm["folds"]) <= i:
+            relative = i - arm.get("offset", 0)
+            if not 0 <= relative < len(arm["folds"]):
                 continue
-            for e in arm["folds"][i]["formulas"]:
+            for e in arm["folds"][relative]["formulas"]:
                 name = mining.name(lab.NAMES, e)
                 expr[name] = e
                 series.setdefault(name, [None] * len(dates))
@@ -172,8 +181,8 @@ def aggregate(folds):
     return dict(
         valid=count,
         picked=picked,
-        hit=sum(r["model"]["hits"] for r in rows) / count,
-        mean=sum(r["model"]["net"] for r in rows) / count,
+        hit=sum(r["model"]["hits"] for r in rows) / count if count else None,
+        mean=sum(r["model"]["net"] for r in rows) / count if count else None,
         paired=len(paired),
         excess=float(np.mean(paired)) if paired else None,
         wins=sum(v > 0 for v in paired),
@@ -185,18 +194,21 @@ def aggregate(folds):
     )
 
 
-def qualify(entries, needed):
+def qualify(entries, needed, iterations):
     for arm in entries:
         if arm.get("error"):
             continue
-        stats = aggregate(arm["folds"])
-        arm["development"] = stats
+        stats = arm["development"]
         if stats["paired"] != needed:
             arm["caution"] = "可配对批次不全"
         elif stats["coverage"] < 0.6 or stats["valid"] < 20:
             arm["caution"] = "覆盖不足 60% 或有效样本不足 20 笔"
         elif stats["excess"] <= 0 or stats["wins"] * 2 <= needed:
             arm["caution"] = "未稳定超过量比基线"
+    for trial in iterations:
+        if not trial["comparison"]["passed"]:
+            child = next(a for a in entries if a["code"] == trial["code"])
+            child["caution"] = trial["comparison"]["verdict"]
     eligible = [a for a in entries if not a.get("error") and not a.get("caution")]
     return max(eligible, key=lambda a: a["development"]["excess"])["code"] if eligible else None
 
@@ -209,6 +221,53 @@ class Run:
     ids: list[str]
 
 
+def checkpoint(report, choices, req, blocks, i, m, ask, progress):
+    """Compute evidence through i-1. No values from block i are available to the planner."""
+    arms = report["arms"]
+    by_code = {a["code"]: a for a in arms}
+    start = len(report["iterations"])
+    needed = sum(len(w[2]) for w in blocks[start:i])
+    for a in arms:
+        if not a.get("error"):
+            a["development"] = aggregate(a["folds"][start - a.get("offset", 0) :])
+    for trial in report["iterations"]:
+        parent, child = by_code[trial["parent"]], by_code[trial["code"]]
+        check = iteration.compare(parent, child, "development", needed)
+        trial.setdefault("first_check", check)
+        trial["comparison"] = check
+    if i == len(blocks) - 1:
+        report["compared_from"] = m.at(blocks[start][0])
+        report["candidate"] = qualify(arms, needed, report["iterations"])
+        if req.iterations:
+            report.setdefault("stop", "达到设定轮数，已锁定方案，末段只作复验。")
+        progress("已锁定开发段比较结果，开始末段检验")
+        return
+    if i > req.iterations or report.get("stop"):
+        return
+    if i > 1:
+        last = report["iterations"][-1]
+        if last["first_check"]["passed"] and not iteration.failures(by_code[last["code"]]):
+            report["stop"] = "上一轮覆盖与净超额已改善，提前停止追加方案。"
+            return
+    progress(f"第 {i} 轮诊断 · 只使用已结束的开发段")
+    option = iteration.propose(report, choices, req, i, report["schedule"][i - 1]["maturity"], m.at(blocks[i][0]), ask)
+    if option:
+        trial = report["iterations"][-1]
+        choices.append(option)
+        arms.append(
+            dict(
+                code=trial["code"],
+                parent=trial["parent"],
+                action=trial["action"],
+                label=label(option),
+                options=option.model_dump(),
+                offset=i,
+                folds=[],
+            )
+        )
+        progress(f"{trial['parent']} → {trial['code']} · {trial['change']}")
+
+
 def run(m, end, task, report, progress, ask=None):
     job, opt, req = task.job, task.options, task.research
     blocks = windows(end, job.plan.interval, opt.split, req)
@@ -216,6 +275,7 @@ def run(m, end, task, report, progress, ask=None):
         designer="local",
         warnings=[],
         arms=[],
+        iterations=[],
         schedule=[
             dict(start=m.at(b), last=m.at(xs[-1]), maturity=m.at(xs[-1] + job.plan.interval + 1), batches=len(xs))
             for b, _, xs in blocks
@@ -228,10 +288,9 @@ def run(m, end, task, report, progress, ask=None):
     published = {}
     for i, window in enumerate(blocks):
         last = i == len(blocks) - 1
-        if last:
-            report["candidate"] = qualify(report["arms"], sum(len(w[2]) for w in blocks[:-1]))
-            progress("已锁定开发段比较结果，开始末段检验")
-        for arm, options, uid in zip(report["arms"], choices, task.ids, strict=True):
+        if i:
+            checkpoint(report, choices, req, blocks, i, m, ask, progress)
+        for arm, options, uid in zip(report["arms"], choices, task.ids[: len(choices)], strict=True):
             if arm.get("error"):
                 continue
 
@@ -242,6 +301,10 @@ def run(m, end, task, report, progress, ask=None):
             try:
                 r = lab.train(m, end, job.strategy, job.plan, options, uid, update, window=window)
             except ValueError as exc:
+                if not last and isinstance(exc, lab.NoValidationError) and exc.periods:
+                    arm["development"] = aggregate([dict(periods=exc.periods)])
+                elif not last:
+                    arm.pop("development", None)
                 arm["error"] = f"第 {i + 1} 段 · {str(exc)[:150]}"
                 continue
             model = r["artifact"]
@@ -260,10 +323,18 @@ def run(m, end, task, report, progress, ask=None):
                 )
             )
             if last:
-                arm.update(total=aggregate(arm["folds"]), final=aggregate(arm["folds"][-1:]))
+                arm.update(
+                    total=aggregate(arm["folds"][len(report["iterations"]) - arm.get("offset", 0) :]),
+                    final=aggregate(arm["folds"][-1:]),
+                )
                 published[arm["code"]] = r
     if not published:
         raise ValueError("各组均未完成全部窗口，请查看各组原因并调整样本。")
+    by_code = {a["code"]: a for a in report["arms"]}
+    for trial in report["iterations"]:
+        trial["validation"] = iteration.compare(
+            by_code[trial["parent"]], by_code[trial["code"]], "final", len(blocks[-1][2])
+        )
     diagnostics = diagnose(m, job, blocks, report["arms"], progress)
     report["decay"] = diagnostics
     alarms = [x["name"] for x in diagnostics["factors"] if x["status"] in {"方向反转", "效力衰减"}]
@@ -273,7 +344,8 @@ def run(m, end, task, report, progress, ask=None):
     else:
         chosen = next(a for a in report["arms"] if a["code"] == candidate)
         f = chosen.get("final")
-        if not f or f["paired"] != len(blocks[-1][2]) or f["coverage"] < 0.6 or f["excess"] <= 0:
+        improvement = all(x["validation"]["passed"] for x in report["iterations"] if x["code"] == candidate)
+        if not improvement or not f or f["paired"] != len(blocks[-1][2]) or f["coverage"] < 0.6 or f["excess"] <= 0:
             conclusion = f"开发段锁定 {candidate} 组，末段未确认优势，不改选其他组。"
         else:
             conclusion = f"开发段锁定 {candidate} 组，末段平均超额仍为正。仍需未使用的新数据复验。"
@@ -296,12 +368,13 @@ def run(m, end, task, report, progress, ask=None):
             conclusion=conclusion,
             notes=report["warnings"],
             candidate=candidate,
+            iterations=report["iterations"],
             arms=[{k: v for k, v in a.items() if k not in {"folds", "options"}} for a in report["arms"]],
             decay=[{k: v for k, v in x.items() if k != "series"} for x in diagnostics["factors"]],
         )
         try:
             report["review"] = ask(
-                "你是独立量化复核员。用中文说明方案差异、覆盖不足、因子方向和下一次独立试验。excess 为对量比的批次平均净收益差，非组合收益。excluded 是未评估样本，budget 为预算不够一手，restricted 为交易限制，missing 是无有效报价。请使用通俗中文，不使用 JSON 字段名。开发段已经锁定，禁止根据末段改选、保证收益、下单建议或编造数据。",
+                "你是独立量化复核员。用中文说明方案差异、覆盖不足、因子方向和下一次独立试验。excess 为对量比的批次平均净收益差，非组合收益。excluded 是未评估样本，budget 为预算不够一手，restricted 为交易限制，missing 是无有效报价。请使用通俗中文，不使用 JSON 字段名。iterations 记录每轮单项改动及同日配对差异，区分可评覆盖、净超额与正收益。开发段已经锁定，禁止根据末段改选、保证收益、下单建议或编造数据。",
                 data,
                 Review,
             ).model_dump()

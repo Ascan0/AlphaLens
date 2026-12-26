@@ -1282,3 +1282,149 @@ def test_campaign_coverage_exclusions_are_disjoint():
     ret, _ = outcome(m, 100, 20, TradePlan(cash=1000), exclusions=reasons)
     assert reasons["missing"][0] and reasons["restricted"][1] and reasons["budget"].any()
     assert np.array_equal(np.sum(list(reasons.values()), axis=0), ~np.isfinite(ret))
+
+
+def adaptive_request():
+    data = job()
+    data["plan"].update(cash=30000, interval=10)
+    return dict(job=data, options={}, research=dict(folds=5, iterations=2), confirmed=True)
+
+
+def test_adaptive_model_promotion_and_ledger(client):
+    req = adaptive_request()
+    for opt in [dict(folds=3, iterations=2), dict(iterations=3), dict(iterations=-1)]:
+        assert client.post("campaigns", json=dict(req, research=opt)).status_code == 422
+    uid = client.post("campaigns", json=req).json()["id"]
+    c, items = wait_campaign(client, uid)
+    r = c["report"]
+    assert c["state"] == "done", c["message"]
+    assert not client.get("library").json()["accounts"]
+    assert len(r["iterations"]) in (1, 2) and r["stop"]
+    for i, trial in enumerate(r["iterations"]):
+        assert trial["cutoff"] < trial["start"] == r["schedule"][i + 1]["start"]
+        assert "validation" in trial and "first_check" in trial and "comparison" in trial
+        a = r["arms"][3 + i]
+        assert a["folds"][0]["start"] == trial["start"] and len(a["folds"]) == 4 - i
+        parent = next(x for x in r["arms"] if x["code"] == trial["parent"])
+        assert [x["start"] for x in parent["folds"][-len(a["folds"]) :]] == [x["start"] for x in a["folds"]]
+    assert r["compared_from"] == r["iterations"][-1]["start"]
+    assert len({a["total"]["picked"] for a in r["arms"] if a.get("total")}) == 1
+    assert r["iterations"][0]["action"] == "budget"
+    ref = r["arms"][3]["experiment"]
+    child = next(i for i in items if i["id"] == ref)
+    assert child["result"]["artifact"]["affordable"]
+    data = dict(req["job"], strategy=dict(rank="model", experiment=ref))
+    m = market("demo", None)
+    allowed = lab.affordable(m, 430, TradePlan.model_validate(data["plan"]))
+    assert allowed.any() and not allowed.all()
+    tickers = client.post("preview", json=data).json()["codes"]
+    assert tickers and all(allowed[m.index[x]] for x in tickers)
+    v = client.post("screen", json=data).json()["version"]["id"]
+    assert client.post("backtest", json=dict(version=v)).is_success
+    a = client.post("start", json=dict(version=v, nonce=str(uuid4()), confirmed=True, mode="auto")).json()
+    assert [e["code"] for e in a["pending"]] == sorted(tickers[:10])
+    assert client.post("account", json=dict(id=a["id"], rev=0, action="step")).is_success
+    assert "迭代对照" in team_task(client, "查看训练条件", mode="ask", job=data)["trace"][0]["result"]
+    lesson = client.post("sessions/experiences/campaign/" + uid, json={"confirmed": True}).json()
+    assert "一手预算" in lesson["summary"] and lesson["start"] == r["compared_from"]
+
+
+def test_adaptive_holdout_is_never_given_to_planner():
+    from lens import experiments as ex
+    from src.web.routers.lens import Job
+
+    req = adaptive_request()
+    task = ex.Run(Job.model_validate(req["job"]), lab.Options(), ex.Research(**req["research"]), list("abcde"))
+    frame = sample()
+
+    def run():
+        payloads = []
+
+        def ask(prompt, data, schema):
+            if schema == ex.Design:
+                return schema(first="tree", second="rank", hypothesis="比较")
+            if schema == ex.Review:
+                return schema(finding="证据", limitation="限制", next_test="检验")
+            payloads.append(json.loads(json.dumps(data)))
+            return schema(choice=next(iter(data["menu"])), hypothesis="单项试验", risk="估算偏差")
+
+        report = {}
+        ex.run(Market(frame, "demo"), 430, task, report, lambda _: None, ask)
+        return report, payloads
+
+    r, payloads = run()
+    assert payloads and all("final" not in str(x) and "validation" not in str(x) for x in payloads)
+    if len(payloads) > 1:
+        assert payloads[1]["previous"][0]["first_check"] == r["iterations"][0]["first_check"]
+    future = frame.date >= r["schedule"][-1]["start"]
+    frame.loc[future, "volume"] *= np.arange(future.sum()) + 1
+    frame.loc[future, "open"] *= 1.005
+    other, seen = run()
+    assert payloads == seen and other["candidate"] == r["candidate"]
+    assert any(a.get("final") != b.get("final") for a, b in zip(r["arms"], other["arms"], strict=True))
+
+
+def test_affordability_uses_signal_close_and_board_lots():
+    m = Market(sample(), "demo")
+    t = 180
+    p = TradePlan(cash=10000, slots=10, fee=3, floor=5, slip=5)
+    m.prices[t, :3] = [9.94, 9.95, 9.94]
+    m.lots[:3] = [100, 100, 200]
+    before = lab.affordable(m, t, p)
+    assert before[:3].tolist() == [True, False, False]
+    m.data["open"][t + 1] *= 5
+    assert np.array_equal(before, lab.affordable(m, t, p))
+
+
+def test_adaptive_rejects_unapproved_action_and_budget_only_win(client, monkeypatch):
+    from lens import iteration
+
+    monkeypatch.setenv("LLM_API_KEY", "dummy-test")
+    calls = []
+
+    def stub(url, payload, api_key, timeout=90):
+        data = json.loads(payload["messages"][1]["content"])
+        calls.append(data)
+        if "options" in data:
+            answer = dict(first="tree", second="rank", hypothesis="对照")
+        elif "menu" in data:
+            answer = dict(choice="change_cash", hypothesis="未授权", risk="改变本金")
+        else:
+            answer = dict(finding="检查", limitation="样本", next_test="验证")
+        return dict(choices=[dict(message=dict(content=json.dumps(answer)))], usage=dict(total_tokens=8))
+
+    monkeypatch.setattr(llm, "_post", stub)
+    req = adaptive_request()
+    req["research"].update(use_model=True, profile="environment")
+    uid = client.post("campaigns", json=req).json()["id"]
+    c, items = wait_campaign(client, uid)
+    assert 3 <= len(calls) == c["calls"] <= 8
+    assert c["report"]["iterations"] and all(t["source"] == "local" for t in c["report"]["iterations"])
+    assert all(x["job"]["plan"] == req["job"]["plan"] for x in items)
+    original = dict(paired=3, valid=9, coverage=0.3, hit=0.4, excess=0.02)
+    variant = dict(original, valid=30, coverage=1.0, excess=0.01)
+    result = iteration.compare(dict(final=original), dict(action="budget", final=variant), "final", 3)
+    assert not result["passed"] and result["valid_delta"] > 0 and result["excess_delta"] < 0
+
+
+def test_stop_during_feedback_does_not_publish_partial_children(client, monkeypatch):
+    from lens import iteration
+
+    started = threading.Event()
+    release = threading.Event()
+    original = iteration.propose
+
+    def paused(*args):
+        started.set()
+        release.wait(5)
+        return original(*args)
+
+    monkeypatch.setattr(iteration, "propose", paused)
+    uid = client.post("campaigns", json=adaptive_request()).json()["id"]
+    try:
+        assert started.wait(4)
+        assert client.post("experiments/" + uid + "/stop", json={}).is_success
+    finally:
+        release.set()
+    c, items = wait_campaign(client, uid)
+    assert c["state"] == "cancelled" and not items

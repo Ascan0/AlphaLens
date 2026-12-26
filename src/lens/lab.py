@@ -30,6 +30,7 @@ class Options(Strict):
     columns: list[int] = Field(default_factory=lambda: list(range(9)), min_length=1, max_length=len(NAMES))
     auto: bool = False
     mine: bool = False
+    affordable: bool = False
     split: int = Field(default=70, ge=50, le=85)
     depth: int = Field(default=4, ge=2, le=7)
     regularization: float = Field(default=0.5, ge=0.01, le=10)
@@ -76,6 +77,25 @@ def score(x, model):
     return out
 
 
+def affordable(m, t, p):
+    """An estimate at the signal close. Overnight gaps and cash constraints still apply."""
+    cost = m.prices[t] * m.lots * (1 + p.slip / 10000)
+    return m.valid[t] & (m.lots > 0) & (cost + np.maximum(p.floor, cost * p.fee / 10000) <= p.cash / p.slots)
+
+
+def model_scores(m, t, p, x, model):
+    values = score(x, model)
+    if model.get("affordable"):
+        values[~affordable(m, t, p)] = np.nan
+    return values
+
+
+class NoValidationError(ValueError):
+    def __init__(self, periods):
+        super().__init__("可评估的验证批次不足，请放宽条件或提高单股预算")
+        self.periods = periods
+
+
 def frozen(m, t, s, p):
     model = s._artifact
     if not model or model["id"] != s.experiment:
@@ -84,7 +104,7 @@ def frozen(m, t, s, p):
         raise ValueError("模型市场或预测周期不匹配，请切换行情或恢复调仓周期")
     if m.at(t) < model["valid_from"]:
         raise ValueError("观察日早于独立验证期，禁止用未来训练的模型回看")
-    return score(matrix(m, t), model), model["samples"]
+    return model_scores(m, t, p, matrix(m, t), model), model["samples"]
 
 
 def first_valid(m, s):
@@ -175,6 +195,8 @@ def train(m, end, s, p, opt, uid, progress, *, window=None):
         if i % 5 == 0:
             progress(f"训练样本 {i + 1}/{len(train_dates)}")
         x, r, target, ok = batch(t)
+        if opt.affordable:
+            ok &= affordable(m, t, p)
         ok &= np.isfinite(x[:, opt.columns]).all(1) & np.isfinite(r)
         if ok.sum() < 2:
             continue
@@ -213,6 +235,8 @@ def train(m, end, s, p, opt, uid, progress, *, window=None):
         valid_from=m.at(split),
         **state,
     )
+    if opt.affordable:
+        model["affordable"] = True
     if window is not None:
         model["required"] = sorted({0, *opt.columns})
     if opt.mine:
@@ -229,7 +253,8 @@ def train(m, end, s, p, opt, uid, progress, *, window=None):
         if window is not None:
             # Compare the same observable universe before ranking. Never filter by future fills.
             eligible &= np.isfinite(x[:, opt.columns]).all(1)
-        scores = score(x, model)
+        scores = model_scores(m, t, p, x, model)
+        reference_pool = np.flatnonzero(eligible & np.isfinite(x[:, 0]))
         candidates = np.flatnonzero(eligible & np.isfinite(scores) & np.isfinite(x[:, 0]))
         if control:
             reference = score(x, control)
@@ -248,7 +273,13 @@ def train(m, end, s, p, opt, uid, progress, *, window=None):
         valid = candidates[np.isfinite(r[candidates])]
         corr = float(ic(scores[valid, None], r[valid])[0]) if len(valid) > 1 else None
         periods.append(
-            dict(day=m.at(t), maturity=m.at(t + h + 1), rank_ic=corr, model=top(scores), baseline=top(x[:, 0]))
+            dict(
+                day=m.at(t),
+                maturity=m.at(t + h + 1),
+                rank_ic=corr,
+                model=top(scores),
+                baseline=top(x[:, 0], candidates=reference_pool if opt.affordable else candidates),
+            )
         )
 
         if control:
@@ -258,7 +289,7 @@ def train(m, end, s, p, opt, uid, progress, *, window=None):
         totals = {k: sum(row[name][k] for row in periods) for k in ("valid", "picked", "hits", "net")}
         n = totals["valid"]
         if not n or sum(row[name]["valid"] > 0 for row in periods) < 2:
-            raise ValueError("可评估的验证批次不足，请放宽条件或提高单股预算")
+            raise NoValidationError(periods)
         return dict(hit=totals["hits"] / n, mean=totals["net"] / n, valid=n, picked=totals["picked"])
 
     if report:

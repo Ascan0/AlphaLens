@@ -7,6 +7,7 @@ import './researchLab.css'
 export type RequestPlan = {
   goal: string
   folds: number
+  iterations: number
   history: string
   use_model: boolean
   profile: string
@@ -33,6 +34,8 @@ type Factor = {
   status: string
 }
 type Arm = {
+  offset?: number
+  parent?: string
   code: string
   label: string
   error?: string
@@ -66,6 +69,9 @@ export type Campaign = {
   research: RequestPlan
   options: Options
   report: {
+    iterations?: Trial[]
+    stop?: string
+    compared_from?: string
     designer?: string
     hypothesis?: string
     arms?: Arm[]
@@ -118,6 +124,86 @@ function FactorLine({ x }: { x: Factor }) {
         {x.status}
       </strong>
     </div>
+  )
+}
+
+type Difference = {
+  passed: boolean
+  verdict: string
+  parent_valid?: number
+  child_valid?: number
+  excess_delta?: number
+  hit_delta?: number
+}
+type Trial = {
+  code: string
+  parent: string
+  change: string
+  source: string
+  cutoff: string
+  start: string
+  issues: string[]
+  hypothesis: string
+  risk: string
+  first_check?: Difference
+  comparison?: Difference
+  validation?: Difference
+}
+function points(n: number) {
+  return (n > 0 ? '+' : '') + (n * 100).toFixed(2) + ' 个百分点'
+}
+function Diff({ label, data }: { label: string; data?: Difference }) {
+  if (!data) return null
+  return (
+    <div className="trialDelta">
+      <span>{label}</span>
+      <div>
+        <strong>{data.verdict}</strong>
+        {data.excess_delta !== undefined && (
+          <p>
+            可评笔数 {data.parent_valid} → {data.child_valid} · 平均超额变化{' '}
+            {points(data.excess_delta)} · 命中率变化 {points(data.hit_delta!)}
+          </p>
+        )}
+      </div>
+    </div>
+  )
+}
+function Iterations({ report }: { report: Campaign['report'] }) {
+  return (
+    <section className="trialLog">
+      <h3>自主迭代记录</h3>
+      {report.iterations?.map((t, i) => (
+        <article key={t.code}>
+          <div className="spread">
+            <strong>
+              第 {i + 1} 轮　{t.parent} → {t.code}　{t.change}
+            </strong>
+            <span className="muted">
+              {t.source === 'model' ? '模型提议' : '本机提议'}
+            </span>
+          </div>
+          <p>
+            截至 {t.cutoff} · {t.issues.join('，')}
+          </p>
+          <p>{t.hypothesis}</p>
+          <p className="muted">局限 · {t.risk}</p>
+          <p className="muted">
+            从 {t.start} 开始重训验证。以下差异均为改动组减原组。
+          </p>
+          {t.first_check &&
+            (!t.comparison ||
+              report.compared_from !== t.start ||
+              JSON.stringify(t.first_check) !==
+                JSON.stringify(t.comparison)) && (
+              <Diff label="首段反馈" data={t.first_check} />
+            )}
+          <Diff label="共同开发段" data={t.comparison} />
+          <Diff label="独立末段" data={t.validation} />
+        </article>
+      ))}
+      {report.stop && <p className="muted">{report.stop}</p>}
+    </section>
   )
 }
 
@@ -230,9 +316,16 @@ function Report({
           ))}
         </div>
       )}
+      {(!!r.iterations?.length || r.stop) && <Iterations report={r} />}
       {!!r.arms?.length && (
         <>
           <h3>按相同观察日对照</h3>
+          {!!r.iterations?.length && r.compared_from && (
+            <p className="muted">
+              各组从 {r.compared_from}{' '}
+              开始共同计分。更早的数据仅用于诊断与提出改动。改进组还须对原组提高平均超额，且可评笔数和覆盖率不得下降。预算筛选须增加可评笔数。
+            </p>
+          )}
           <div className="scroll">
             <table>
               <thead>
@@ -241,7 +334,7 @@ function Report({
                     '组别',
                     '开发段超额',
                     '末段超额',
-                    '全程命中率',
+                    '共同期命中率',
                     '每笔净均值',
                     '可评 / 入选',
                     '胜过量比',
@@ -322,7 +415,7 @@ function Report({
                 {a.folds.map((f, i) => (
                   <div key={f.start} className="windowRecord">
                     <b>
-                      第 {i + 1} 段 · {f.samples} 条训练样本
+                      第 {i + 1 + (a.offset ?? 0)} 段 · {f.samples} 条训练样本
                     </b>
                     <p>
                       训练信号 {f.train_start} 至 {f.train_end}，最后标签{' '}
@@ -438,6 +531,7 @@ export function ResearchLab({
   edit: () => void
   open: (id: string) => void
 }) {
+  const [iterations, limit] = useState(1)
   const [folds, split] = useState(3),
     [history, roll] = useState('expanding'),
     [remote, enable] = useState(false)
@@ -458,17 +552,19 @@ export function ResearchLab({
       (days - Math.floor((days * opt.split) / 100) - folds) / (horizon + 1),
     ),
   )
+  const maxFits =
+    3 * folds + iterations * folds - (iterations * (iterations + 1)) / 2
   const item = current ? records.find((x) => x.id === current) : records[0]
   return (
     <div className="autoLab">
       <section className="box">
         <div className="spread">
-          <h2>一次设计并训练三组模型</h2>
+          <h2>Agent 自动研究与迭代</h2>
           <button onClick={edit}>调整训练参数</button>
         </div>
         <p className="muted">
-          A 组沿用当前设置，Agent 设计 B、C
-          两组。目标、市场、成本、因子输入与验证日期保持一致。每段重新训练，最后一段单独复验。
+          A 组沿用当前设置，Agent 设计 B、C 两组。Agent
+          会根据已到期结果诊断失败原因，每轮只改一项，从下一段验证，末段保留复验。
         </p>
         <div className="researchSetup">
           <label>
@@ -483,7 +579,13 @@ export function ResearchLab({
           <div className="formGrid">
             <label>
               验证分段
-              <select value={folds} onChange={(e) => split(+e.target.value)}>
+              <select
+                value={folds}
+                onChange={(e) => {
+                  split(+e.target.value)
+                  limit(Math.min(iterations, +e.target.value - 2))
+                }}
+              >
                 {[3, 4, 5].map((x) => (
                   <option value={x} key={x}>
                     {x} 段
@@ -500,6 +602,21 @@ export function ResearchLab({
             </label>
           </div>
         </div>
+        <label>
+          自主迭代上限
+          <select value={iterations} onChange={(e) => limit(+e.target.value)}>
+            <option value={0}>关闭 · 仅原始三组</option>
+            <option value={1}>最多 1 轮 · 增加 D 组</option>
+            <option value={2} disabled={folds < 4}>
+              最多 2 轮 · 需至少 4 段
+            </option>
+          </select>
+        </label>
+        {!!iterations && (
+          <p className="muted">
+            可以调整一手预算筛选、模型复杂度或因子选择。锁定本金、持有期、筛选规则和费用。不满足迭代条件时提前结束。
+          </p>
+        )}
         <p>
           当前设置 ·{' '}
           {objective === 'positive' ? '成本后正收益' : '跑赢同期中位数'} ·{' '}
@@ -510,6 +627,7 @@ export function ResearchLab({
         <p className="muted">
           A 组 · {opt.algorithm === 'tree' ? '决策树' : '逻辑回归'} ·{' '}
           {opt.mine ? '挖掘新公式' : opt.auto ? '相关性筛选' : '全部勾选项'}
+          {opt.affordable ? ' · 一手预算筛选' : ''}
           　预计 {batches} 个到期批次
         </p>
         <label>
@@ -523,7 +641,8 @@ export function ResearchLab({
         </label>
         {remote ? (
           <p className="muted">
-            研究问题、训练设置与汇总结果会发往 {cfg?.base_url}。含重试最多 4
+            研究问题、训练设置与汇总结果会发往 {cfg?.base_url}。含重试最多{' '}
+            {4 + iterations * 2}
             次，可能计费。失败时保留本机结果。
           </p>
         ) : (
@@ -545,12 +664,14 @@ export function ResearchLab({
               folds,
               history,
               goal,
+              iterations,
               use_model: remote,
               profile: remote ? cfg?.active || '' : '',
             })
           }
         >
-          确认并启动 {3 * folds} 次滚动训练
+          确认并启动{iterations ? '最多 ' : ' '}
+          {maxFits} 次滚动训练
         </button>
       </section>
       {item && (

@@ -89,3 +89,26 @@
     flex-wrap: wrap;
   }
 }
+.lens .trialLog article {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px;
+  background: #f8faff;
+  font-size: 14px;
+  line-height: 1.65;
+}
+.lens .trialDelta {
+  display: grid;
+  grid-template-columns: 6em minmax(0, 1fr);
+  padding: 10px 0 4px;
+  border-top: 1px solid #e2eaf7;
+  gap: 10px;
+  font-variant-numeric: tabular-nums;
+}
+.lens .trialDelta span {
+  color: #395984;
+}
+.lens .trialDelta p {
+  font-size: 13px;
+  margin: 2px 0 6px;
+}

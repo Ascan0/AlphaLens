@@ -12,7 +12,7 @@ from fastapi.encoders import jsonable_encoder
 from pydantic import Field
 
 from agent import llm
-from lens import assistant, team
+from lens import assistant, iteration, team
 from lens.rules import Strategy, Strict
 
 from .lens import guard, key, one, put, store
@@ -196,6 +196,8 @@ def save_campaign_lesson(uid: str, body: CampaignLesson):
         r = batch["report"]
         job = batch["job"]
         lines = [f"滚动研究 · {len(r['schedule'])} 段，" + r["conclusion"]]
+        if r.get("iterations"):
+            lines.append(iteration.summarize(r))
         for arm in r["arms"]:
             if metrics := arm.get("total"):
                 lines.append(
@@ -213,7 +215,7 @@ def save_campaign_lesson(uid: str, body: CampaignLesson):
             run=uid,
             source=job["source"],
             snapshot=job["snapshot"],
-            start=r["schedule"][0]["start"],
+            start=r.get("compared_from", r["schedule"][0]["start"]),
             asof=job["asof"],
             interval=job["plan"]["interval"],
             created=datetime.now().isoformat(timespec="seconds"),

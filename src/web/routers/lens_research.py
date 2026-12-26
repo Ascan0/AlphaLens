@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import Field
 
 from agent import llm, profiles
-from lens import assistant, attribution, lab, quotes
+from lens import assistant, attribution, iteration, lab, quotes
 from lens import experiments as experiments_engine
 from lens.engine import rank, relaxations
 from lens.knowledge import CARDS, retrieve
@@ -184,7 +184,7 @@ def _campaign(item, m, t, req, cancel, cfg):
 
     def before():
         check()
-        if item["calls"] >= 4 or llm.get_llm_config() != cfg:
+        if item["calls"] >= 4 + 2 * req.research.iterations or llm.get_llm_config() != cfg:
             raise RuntimeError("模型已切换或达到调用上限")
         item["calls"] += 1
 
@@ -193,18 +193,22 @@ def _campaign(item, m, t, req, cancel, cfg):
 
     children = []
     try:
-        task = experiments_engine.Run(req.job, req.options, req.research, [key() for _ in range(3)])
+        task = experiments_engine.Run(
+            req.job, req.options, req.research, [key() for _ in range(3 + req.research.iterations)]
+        )
         with llm.pin(cfg, before, usage):
             published = experiments_engine.run(m, t, task, item["report"], progress, assistant.ask if cfg else None)
         check()
         report = item["report"]
-        for arm, uid in zip(report["arms"], task.ids, strict=True):
+        for arm, uid in zip(report["arms"], task.ids[: len(report["arms"])], strict=True):
             if arm["code"] not in published:
                 continue
             result = published[arm["code"]]
             signals = [f for f in report["decay"]["factors"] if f["name"] in arm["folds"][-1]["features"]]
             result["rolling"] = dict(
                 campaign=item["id"],
+                amendments=iteration.summarize(report),
+                compared_from=report["compared_from"],
                 code=arm["code"],
                 folds=len(arm["folds"]),
                 total=arm["total"],
@@ -223,7 +227,7 @@ def _campaign(item, m, t, req, cancel, cfg):
                     result=result,
                 )
             )
-        item.update(state="done", message=f"完成 {len(children)} / 3 组")
+        item.update(state="done", message=f"完成 {len(children)} / {len(report['arms'])} 组")
     except InterruptedError:
         cancel.set()
     except ValueError as exc:
@@ -484,6 +488,8 @@ def prepare(req: Consult):
                 result = item["result"]
                 artifact = result["artifact"]
                 if roll := result.get("rolling"):
+                    if roll.get("amendments"):
+                        message += f"迭代对照从 {roll['compared_from']} 开始，{roll['amendments']}。"
                     total = roll["total"]
                     symptoms = "、".join(x["name"] + " " + x["status"] for x in roll["factors"])
                     message += (
@@ -492,6 +498,8 @@ def prepare(req: Consult):
                         f"{roll['conclusion']} 因子诊断为{symptoms}。以下固定模型仅对应末段。"
                     )
 
+                if artifact.get("affordable"):
+                    message += "按信号日收盘价、每手股数、费用和单股预算估算可买性，不保证次日成交。"
                 factors = "、".join(lab.model_names(artifact))
                 if mined := result.get("mining"):
                     base = mined["comparison"]
