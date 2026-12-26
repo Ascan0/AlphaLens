@@ -12,6 +12,7 @@ from pydantic import Field
 
 from agent import llm, profiles
 from lens import assistant, attribution, lab, quotes
+from lens import experiments as experiments_engine
 from lens.engine import rank, relaxations
 from lens.knowledge import CARDS, retrieve
 from lens.ledger import compare
@@ -157,6 +158,139 @@ _lock = threading.Lock()
 _running = {}
 
 
+class Campaign(Experiment):
+    project: str = ""
+    research: experiments_engine.Research
+
+
+def _campaign(item, m, t, req, cancel, cfg):
+    import time
+
+    last_save = 0.0
+
+    def check():
+        if cancel.is_set():
+            raise InterruptedError
+
+    def progress(message):
+        nonlocal last_save
+        check()
+        item["message"] = message
+        if time.monotonic() - last_save < 0.3:
+            return
+        with store() as db:
+            put(db, "campaign", item)
+        last_save = time.monotonic()
+
+    def before():
+        check()
+        if item["calls"] >= 4 or llm.get_llm_config() != cfg:
+            raise RuntimeError("模型已切换或达到调用上限")
+        item["calls"] += 1
+
+    def usage(data):
+        item["tokens"] += int(data.get("total_tokens") or 0)
+
+    children = []
+    try:
+        task = experiments_engine.Run(req.job, req.options, req.research, [key() for _ in range(3)])
+        with llm.pin(cfg, before, usage):
+            published = experiments_engine.run(m, t, task, item["report"], progress, assistant.ask if cfg else None)
+        check()
+        report = item["report"]
+        for arm, uid in zip(report["arms"], task.ids, strict=True):
+            if arm["code"] not in published:
+                continue
+            result = published[arm["code"]]
+            signals = [f for f in report["decay"]["factors"] if f["name"] in arm["folds"][-1]["features"]]
+            result["rolling"] = dict(
+                campaign=item["id"],
+                code=arm["code"],
+                folds=len(arm["folds"]),
+                total=arm["total"],
+                final=arm["final"],
+                conclusion=report["conclusion"],
+                factors=[dict(name=f["name"], status=f["status"]) for f in signals],
+            )
+            children.append(
+                dict(
+                    id=uid,
+                    state="done",
+                    message="滚动实验 · 末段固定模型",
+                    created=item["created"],
+                    job=dict(item["job"], name=item["job"]["name"][:41] + " · 滚动 " + arm["code"]),
+                    options=arm["options"],
+                    result=result,
+                )
+            )
+        item.update(state="done", message=f"完成 {len(children)} / 3 组")
+    except InterruptedError:
+        cancel.set()
+    except ValueError as exc:
+        item.update(state="failed", message=str(exc)[:180])
+    except Exception:
+        item.update(state="failed", message="研究未完成，请检查输入或计算环境")
+    finally:
+        with _lock:
+            try:
+                if cancel.is_set():
+                    item.update(state="cancelled", message="已停止，未保存固定模型")
+                with store() as db:
+                    if item["state"] == "done":
+                        for child in children:
+                            code = child["result"]["rolling"]["code"]
+                            next(a for a in item["report"]["arms"] if a["code"] == code)["experiment"] = child["id"]
+                            put(db, "experiment", child)
+                    put(db, "campaign", item)
+            finally:
+                _running.pop(item["id"], None)
+
+
+@router.post("/campaigns")
+def auto_research(req: Campaign):
+    job = req.job
+    if job.strategy.cases or job.strategy.experiment:
+        raise HTTPException(422, "请先切换为独立训练条件")
+    m, t = checked(job)
+    try:
+        experiments_engine.windows(t, job.plan.interval, req.options.split, req.research)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    cfg = None
+    if req.research.use_model:
+        cfg = llm.get_llm_config()
+        if not cfg["api_key"] or cfg["profile"] != req.research.profile:
+            raise HTTPException(409, "模型已切换或缺少密钥，请重新选择模型")
+    with _lock:
+        if _running:
+            raise HTTPException(409, "已有训练任务，请等待完成或先停止")
+        uid = key()
+        item = dict(
+            id=uid,
+            created=datetime.now().isoformat(timespec="seconds"),
+            state="running",
+            message="准备实验",
+            job=job.model_dump(mode="json", exclude={"request"}),
+            options=req.options.model_dump(),
+            project=req.project,
+            research=req.research.model_dump(),
+            model=cfg["model"] if cfg else "本机规则",
+            calls=0,
+            tokens=0,
+            report={},
+        )
+        with store() as db:
+            if req.project:
+                project = one(db, "project", req.project)
+                if project["archived"]:
+                    raise HTTPException(409, "请先恢复项目")
+            put(db, "campaign", item)
+        cancel = threading.Event()
+        _running[uid] = cancel
+        threading.Thread(target=_campaign, args=(item, m, t, req, cancel, cfg), daemon=True).start()
+    return dict(id=uid)
+
+
 def _train(item, m, t, req, cancel):
     def save():
         with store() as db:
@@ -221,11 +355,16 @@ def launch(req: Experiment):
 def experiments():
     with _lock, store() as db:
         items = records(db, "experiment")
+        campaigns = records(db, "campaign")
+        for item in campaigns:
+            if item["state"] == "running" and item["id"] not in _running:
+                item.update(state="failed", message="服务重启，研究中断，未发布模型")
+                put(db, "campaign", item)
         for item in items:
             if item["state"] == "running" and item["id"] not in _running:
                 item.update(state="failed", message="服务重启，训练中断。可载入配置重试。")
                 put(db, "experiment", item)
-    return dict(names=lab.NAMES, formulas=lab.FORMULAS, items=items)
+    return dict(names=lab.NAMES, formulas=lab.FORMULAS, items=items, campaigns=campaigns)
 
 
 @router.post("/experiments/{uid}/stop")
@@ -336,14 +475,23 @@ def prepare(req: Consult):
             )
             if samples < 2:
                 return message + "验证期不足，请缩短周期或降低训练占比。", False
-        elif req.model_ref:
+        elif req.model_ref or job.strategy.experiment:
             with store() as db:
-                item = one(db, "experiment", req.model_ref)
+                item = one(db, "experiment", req.model_ref or job.strategy.experiment)
             if item["job"]["source"] != job.source or item["job"]["asof"] > job.asof:
                 raise ValueError("实验市场或截止日不匹配")
             if item["state"] == "done":
                 result = item["result"]
                 artifact = result["artifact"]
+                if roll := result.get("rolling"):
+                    total = roll["total"]
+                    symptoms = "、".join(x["name"] + " " + x["status"] for x in roll["factors"])
+                    message += (
+                        f"滚动研究 {roll['code']} 组，{roll['folds']} 段逐段重训。合计可评 {total['valid']}/{total['picked']}，"
+                        f"每笔均值 {total['mean']:.2%}，对量比占优 {total['wins']}/{total['paired']} 批。"
+                        f"{roll['conclusion']} 因子诊断为{symptoms}。以下固定模型仅对应末段。"
+                    )
+
                 factors = "、".join(lab.model_names(artifact))
                 if mined := result.get("mining"):
                     base = mined["comparison"]

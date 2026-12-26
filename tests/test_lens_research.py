@@ -1109,3 +1109,176 @@ def test_subscriptions_consent_and_pause_in_flight(client, monkeypatch):
     after = client.get("live").json()[0]
     assert not after["active"] and "quote" not in after and not after["alerts"]
     assert client.post(path + "/delete", json={}).json() == []
+
+
+def wait_campaign(client, uid):
+    for _ in range(300):
+        data = client.get("experiments").json()
+        batch = next(x for x in data["campaigns"] if x["id"] == uid)
+        if batch["state"] != "running":
+            return batch, data["items"]
+        time.sleep(0.04)
+    pytest.fail("campaign timeout")
+
+
+@pytest.mark.parametrize("history", ["fixed", "expanding"])
+def test_walk_forward_separation(history):
+    from lens.experiments import Research, windows
+
+    for h in (2, 5, 10, 20, 60):
+        blocks = windows(1499, h, 55, Research(history=history, folds=5))
+        previous = []
+        for b, train, test in blocks:
+            assert max(train) + h + 1 < b == min(test)
+            assert max(test) + h + 1 <= 1499
+            if previous:
+                assert previous[2][-1] + h + 1 < b
+                if history == "fixed":
+                    assert len(previous[1]) == len(train) and train[0] > previous[1][0]
+                else:
+                    assert train[: len(previous[1])] == previous[1]
+            previous = (b, train, test)
+
+
+def test_decay_negative_direction_missing_and_reversal():
+    from lens.experiments import decay
+
+    assert decay([0.1] * 5 + [None])["status"] == "样本不足"
+    assert decay([0.001] * 3 + [0.4] * 3)["status"] == "早期信号弱"
+    assert decay([-0.2] * 3 + [-0.19] * 3)["status"] == "未见明显衰减"
+    assert decay([-0.2] * 3 + [-0.03] * 3)["status"] == "效力衰减"
+    assert decay([None] * 4 + [-0.12] * 3 + [0.08] * 3)["status"] == "方向反转"
+    assert decay([0.12] * 3 + [-0.08] * 3)["status"] == "方向反转"
+
+
+def test_final_block_cannot_change_design_or_training():
+    from lens import experiments as ex
+    from src.web.routers.lens import Job
+
+    data = sample()
+    task = ex.Run(Job.model_validate(job()), lab.Options(), ex.Research(), ["a" * 12, "b" * 12, "c" * 12])
+
+    def evaluate():
+        report = {}
+        output = ex.run(Market(data, "demo"), 430, task, report, lambda _: None)
+        return report, output
+
+    first, original = evaluate()
+    mask = data.date >= first["schedule"][-1]["start"]
+    data.loc[mask, "volume"] *= np.arange(mask.sum()) + 2
+    data.loc[mask, "open"] *= 1.002
+    changed, new = evaluate()
+    assert changed["candidate"] == first["candidate"]
+    for a, b in zip(first["arms"], changed["arms"], strict=True):
+        assert a["development"] == b["development"]
+        assert a["folds"][:-1] == b["folds"][:-1]
+        assert original[a["code"]]["artifact"] == new[b["code"]]["artifact"]
+    assert any(new[code]["periods"] != original[code]["periods"] for code in new)
+    for x in first["decay"]["factors"]:
+        if x["name"] in lab.NAMES:
+            continue
+        earliest = min(i for a in first["arms"] for i, f in enumerate(a["folds"]) if x["name"] in f["features"])
+        assert all(v is None for v in x["series"][: 2 * earliest])
+
+
+def test_campaign_integrations_and_explicit_lesson(client):
+    pid = client.post("projects", json=dict(name="滚动对照")).json()["id"]
+    req = dict(job=job(), options={}, research=dict(history="fixed"), project=pid)
+    assert client.post("campaigns", json=req).status_code == 422
+    req["confirmed"] = True
+    assert client.post("campaigns", json=dict(req, research=dict(folds=5))).status_code == 422
+    assert client.post("campaigns", json=dict(req, research=dict(use_model=True))).status_code == 409
+    uid = client.post("campaigns", json=req).json()["id"]
+    batch, items = wait_campaign(client, uid)
+    assert batch["state"] == "done" and not batch["calls"] and len(items) == 3
+    report = batch["report"]
+    assert len({a["label"] for a in report["arms"]}) == 3
+    assert not client.get("library").json()["versions"]
+    endpoint = "sessions/experiences/campaign/" + uid
+    assert client.post(endpoint, json=dict(confirmed=True)).status_code == 409
+    lesson = client.post(endpoint, json=dict(project=pid, confirmed=True)).json()
+    assert "滚动研究" in lesson["summary"] and "goal" not in lesson
+    assert not client.get("sessions/experiences/list?source=demo").json()
+    assert team_task(client, project_id=pid, experiences=[lesson["id"]])["study"]["experiences"] == [lesson["id"]]
+    for a in report["arms"]:
+        result = next(i for i in items if i["id"] == a["experiment"])["result"]
+        assert result["artifact"]["valid_from"] == report["schedule"][-1]["start"]
+        assert result["rolling"]["total"] == a["total"]
+        assert a["total"]["picked"] == 60 and a["final"]["picked"] == 20
+        assert sum(a["total"]["excluded"].values()) + a["total"]["valid"] == 60
+        assert all(f["maturity"] < f["start"] for f in a["folds"])
+        s = dict(rank="model", experiment=a["experiment"])
+        j = dict(job(), strategy=s)
+        assert client.post("screen", json=dict(j, asof=report["schedule"][0]["start"])).status_code == 422
+        v = client.post("screen", json=j).json()["version"]["id"]
+        assert client.post("backtest", json=dict(version=v)).is_success
+        account = client.post("start", json=dict(version=v, nonce=str(uuid4()), confirmed=True, mode="auto")).json()
+        assert client.post("account", json=dict(id=account["id"], rev=0, action="step")).is_success
+        trace = team_task(client, "查看训练条件", mode="ask", job=j)["trace"]
+        assert "滚动研究" in trace[0]["result"]
+
+
+def test_campaign_cancellation_is_atomic(client, monkeypatch):
+    release = threading.Event()
+    started = threading.Event()
+    original = lab.train
+
+    def block(*args, **kwargs):
+        started.set()
+        release.wait(4)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(lab, "train", block)
+    req = dict(job=job(), options={}, confirmed=True, research={})
+    uid = client.post("campaigns", json=req).json()["id"]
+    try:
+        assert started.wait(3)
+        assert client.post("campaigns", json=req).status_code == 409
+        assert client.post("experiments", json=dict(job=job(), options={}, confirmed=True)).status_code == 409
+        assert client.post("experiments/" + uid + "/stop", json={}).is_success
+    finally:
+        release.set()
+    batch, items = wait_campaign(client, uid)
+    assert batch["state"] == "cancelled" and not items
+
+
+@pytest.mark.parametrize("invalid", [True, False])
+def test_campaign_model_bounds_and_failure_fallback(client, monkeypatch, invalid):
+    calls = []
+    monkeypatch.setenv("LLM_API_KEY", "fake-secret-for-test")
+
+    def stub(url, payload, api_key, timeout=90):
+        data = json.loads(payload["messages"][1]["content"])
+        assert "snapshot" not in data and "request" not in data and "strategy" not in data
+        calls.append(data)
+        if "options" in data:
+            assert "arms" not in data and "decay" not in data
+            answer = dict(first="execute" if invalid else "rank", second="tree", hypothesis="比较复杂度")
+        else:
+            answer = (
+                dict(invalid=True) if invalid else dict(finding="待验证", limitation="批次少", next_test="延长历史")
+            )
+        return dict(choices=[dict(message=dict(content=json.dumps(answer)))], usage=dict(total_tokens=12))
+
+    monkeypatch.setattr(llm, "_post", stub)
+    req = dict(job=job(), options={}, research=dict(use_model=True, profile="environment"), confirmed=True)
+    uid = client.post("campaigns", json=req).json()["id"]
+    b, items = wait_campaign(client, uid)
+    assert len(items) == 3 and b["calls"] == len(calls) <= 4 and b["tokens"] == len(calls) * 12
+    assert "fake-secret" not in str(b)
+    r = b["report"]
+    assert r["designer"] == ("local" if invalid else "model")
+    assert ("review" not in r) == invalid
+    assert all(a["options"]["algorithm"] in {"logistic", "tree"} for a in r["arms"])
+
+
+def test_campaign_coverage_exclusions_are_disjoint():
+    from lens.engine import outcome
+
+    m = Market(sample(), "demo")
+    m.valid[101, 0] = False
+    m.data["open"][101, 1] = m.marks[100, 1] * 2
+    reasons = {}
+    ret, _ = outcome(m, 100, 20, TradePlan(cash=1000), exclusions=reasons)
+    assert reasons["missing"][0] and reasons["restricted"][1] and reasons["budget"].any()
+    assert np.array_equal(np.sum(list(reasons.values()), axis=0), ~np.isfinite(ret))

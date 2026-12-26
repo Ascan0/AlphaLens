@@ -176,6 +176,54 @@ def save_lesson(sid: str, body: SaveLesson):
         return item
 
 
+class CampaignLesson(Strict):
+    confirmed: Literal[True]
+    project: str = ""
+
+
+@router.post("/experiences/campaign/{uid}")
+def save_campaign_lesson(uid: str, body: CampaignLesson):
+    """Use deterministic observations only, never copy prompts or a model's free text."""
+    with store() as db:
+        batch = one(db, "campaign", uid)
+        if body.project:
+            active(db, body.project)
+        if batch["state"] != "done" or batch.get("project", "") != body.project:
+            raise HTTPException(409, "请在原项目中选择已完成的研究")
+        for x in records(db, "experience"):
+            if x["run"] == uid:
+                return x
+        r = batch["report"]
+        job = batch["job"]
+        lines = [f"滚动研究 · {len(r['schedule'])} 段，" + r["conclusion"]]
+        for arm in r["arms"]:
+            if metrics := arm.get("total"):
+                lines.append(
+                    f"{arm['code']} {arm['label']}，可评 {metrics['valid']}/{metrics['picked']}，每笔均值 {metrics['mean']:.2%}，胜过量比 {metrics['wins']}/{metrics['paired']} 批"
+                )
+        warnings = [
+            x["name"] + " " + x["status"] for x in r["decay"]["factors"] if x["status"] in {"方向反转", "效力衰减"}
+        ]
+        if warnings:
+            lines.append("因子风险示例 · " + "、".join(warnings[:3]))
+        result = dict(
+            id=key(),
+            project=body.project,
+            sid="",
+            run=uid,
+            source=job["source"],
+            snapshot=job["snapshot"],
+            start=r["schedule"][0]["start"],
+            asof=job["asof"],
+            interval=job["plan"]["interval"],
+            created=datetime.now().isoformat(timespec="seconds"),
+            summary="；".join(lines),
+            rules=[dict(id="共同条件", rules=job["strategy"]["rules"])],
+        )
+        put(db, "experience", result)
+        return result
+
+
 @router.get("/experiences/list")
 def list_lessons(source: str, project: str = ""):
     with store() as db:

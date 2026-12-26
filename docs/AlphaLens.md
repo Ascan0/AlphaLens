@@ -205,3 +205,7 @@ pnpm build
 ```
 
 新增模块位于 src/lens、src/web/routers/lens.py、frontend/src/lens 和 tests/test_lens.py。前端构建结果沿用上游 src/web/static 的提交习惯。版本和用户数据分开保存，不能将本地运行目录提交到公开 fork。
+
+## Agent 自动研究与滚动验证
+
+在机器学习工作台打开「Agent 自动研究」，可以按固定设置设计三组实验，选择扩展或定长训练窗口，并查看末段复验和因子效力变化。操作、指标定义与复测记录见 [P2 使用与技术说明](Agent-P2.md)。

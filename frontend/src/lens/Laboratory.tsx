@@ -1,3 +1,4 @@
+import { ResearchLab, type Campaign, type RequestPlan } from './ResearchLab'
 import { Help } from './Explain'
 import { useEffect, useState } from 'react'
 import {
@@ -17,7 +18,7 @@ export type LabHint = {
   objective: string
   filtered: boolean
 }
-type Options = {
+export type Options = {
   algorithm: string
   auto: boolean
   mine?: boolean
@@ -34,6 +35,12 @@ export type Experiment = {
   message: string
   created: string
   result?: {
+    rolling?: {
+      code: string
+      campaign: string
+      conclusion: string
+      folds: number
+    }
     mining?: {
       generated: number
       selected: string[]
@@ -65,6 +72,7 @@ export type Experiment = {
   }
 }
 export type Registry = {
+  campaigns?: Campaign[]
   items: Experiment[]
   names: string[]
   formulas: string[]
@@ -88,6 +96,7 @@ type Current = {
   history: number
 }
 export function Laboratory({
+  project,
   seed,
   onHint,
   job,
@@ -100,7 +109,8 @@ export function Laboratory({
   days,
   version,
 }: {
-  seed?: { columns: number[]; name: string }
+  seed?: { columns: number[]; name: string; question?: string }
+  project: string
   onHint: (hint: LabHint | undefined) => void
   job: Current
   registry: Registry
@@ -112,6 +122,12 @@ export function Laboratory({
   days: number
   version?: string
 }) {
+  const [goal, setGoal] = useState(
+    seed?.question?.slice(0, 400) ||
+      '检验量价因子组合能否提高样本外排序稳定性，检查因子衰减。',
+  )
+  const [campaign, chooseCampaign] = useState('')
+  useEffect(() => chooseCampaign(''), [project])
   const [opt, options] = useState(
       seed?.columns.length ? { ...initial, columns: seed.columns } : initial,
     ),
@@ -120,7 +136,7 @@ export function Laboratory({
     [error, fail] = useState(''),
     [working, busy] = useState(false)
   const [horizon, interval] = useState(job.plan.interval),
-    [objective, goal] = useState(job.strategy.objective || 'median'),
+    [objective, setObjective] = useState(job.strategy.objective || 'median'),
     [k, count] = useState(job.strategy.count)
   const [copy, restore] = useState<Version>(),
     [view, show] = useState(selected ? 'models' : 'train')
@@ -144,7 +160,9 @@ export function Laboratory({
         : undefined,
     )
   }, [view, opt, horizon, k, objective, scope, onHint])
-  const active = registry.items.find((i) => i.state === 'running')
+  const active = [...registry.items, ...(registry.campaigns ?? [])].find(
+    (i) => i.state === 'running',
+  )
   const current =
     registry.items.find((i) => i.id === selected) ?? registry.items[0]
   const conf = copy ?? job
@@ -156,7 +174,12 @@ export function Laboratory({
     const check = async () => {
       try {
         const r = await refresh()
-        if (alive && r.items.some((x) => x.state === 'running'))
+        if (
+          alive &&
+          [...r.items, ...(r.campaigns ?? [])].some(
+            (x) => x.state === 'running',
+          )
+        )
           timer = window.setTimeout(check, 1200)
       } catch (e) {
         if (alive) fail((e as Error).message)
@@ -182,16 +205,17 @@ export function Laboratory({
     options(item.options)
     interval(c.plan.interval)
     count(c.strategy.count)
-    goal(c.strategy.objective || 'median')
+    setObjective(c.strategy.objective || 'median')
     name(c.name.slice(0, 44) + ' · 复验')
     setScope(!!c.strategy.rules.length)
     show('train')
     fail('')
     window.scrollTo(0, 0)
   }
-  async function run() {
+  async function run(research?: RequestPlan) {
     fail('')
     busy(true)
+    if (research) chooseCampaign('pending')
     try {
       const strategy = {
         ...conf.strategy,
@@ -212,15 +236,25 @@ export function Laboratory({
         strategy,
         plan: { ...conf.plan, slots: k, interval: horizon },
       }
-      const r = await call<{ id: string }>('experiments', {
-        job: payload,
-        options: opt,
-        confirmed: true,
-      })
-      select(r.id)
-      show('models')
+      const r = await call<{ id: string }>(
+        research ? 'campaigns' : 'experiments',
+        {
+          research,
+          project: research ? project : undefined,
+          job: payload,
+          options: opt,
+          confirmed: true,
+        },
+      )
+      if (research) {
+        chooseCampaign(r.id)
+      } else {
+        select(r.id)
+        show('models')
+      }
       await refresh()
     } catch (e) {
+      if (research) chooseCampaign('')
       fail((e as Error).message)
     } finally {
       busy(false)
@@ -243,6 +277,7 @@ export function Laboratory({
         {[
           ['train', '训练模型'],
           ['factors', '因子库'],
+          ['research', 'Agent 自动研究'],
           ['models', '实验与模型 · ' + registry.items.length],
         ].map(([id, label]) => (
           <button
@@ -279,6 +314,42 @@ export function Laboratory({
           </button>
         </div>
       )}
+      {view === 'research' && (
+        <ResearchLab
+          opt={opt}
+          days={days}
+          horizon={horizon}
+          k={k}
+          objective={objective}
+          rules={scope ? conf.strategy.rules.length : 0}
+          records={(registry.campaigns ?? []).filter(
+            (x) => (x.project || '') === project,
+          )}
+          current={campaign}
+          select={chooseCampaign}
+          start={run}
+          edit={() => show('train')}
+          open={(id) => {
+            select(id)
+            show('models')
+            window.scrollTo(0, 0)
+          }}
+          goal={goal}
+          setGoal={setGoal}
+          disabled={
+            !!active ||
+            working ||
+            !title.trim() ||
+            !opt.columns.length ||
+            !!(opt.mine && opt.columns.length < 2) ||
+            !days ||
+            horizon < 2 ||
+            horizon > 120 ||
+            k < 1 ||
+            k > 50
+          }
+        />
+      )}
       {view === 'train' && (
         <div className="labGrid">
           <div className="box">
@@ -299,7 +370,7 @@ export function Laboratory({
                 预测目标
                 <select
                   value={objective}
-                  onChange={(e) => goal(e.target.value)}
+                  onChange={(e) => setObjective(e.target.value)}
                 >
                   <option value="median">跑赢同期中位数</option>
                   <option value="positive">成本后正收益</option>
@@ -470,7 +541,7 @@ export function Laboratory({
                 k < 1 ||
                 k > 50
               }
-              onClick={run}
+              onClick={() => void run()}
             >
               <Play />
               确认并开始本机训练
@@ -478,6 +549,14 @@ export function Laboratory({
             <p className="muted">
               不调用大模型，不下载数据。训练结果保存在本机。
             </p>
+            <button
+              onClick={() => {
+                show('research')
+                window.scrollTo(0, 0)
+              }}
+            >
+              让 Agent 设计多组对照
+            </button>
           </aside>
         </div>
       )}
@@ -581,6 +660,35 @@ export function Laboratory({
                   ? '成本后盈利'
                   : '跑赢中位数'}
               </p>
+              {result?.rolling && (
+                <div className="p1Box">
+                  <strong>{result.rolling.code} 组 · 固定模型</strong>
+                  <p>{result.rolling.conclusion}</p>
+                  <p>
+                    以下指标和用于选股的模型仅对应最后一段。复用配置会重新进行单次训练。
+                  </p>
+                  <button
+                    onClick={() => {
+                      if (
+                        !registry.campaigns?.some(
+                          (c) =>
+                            c.id === result.rolling!.campaign &&
+                            (c.project || '') === project,
+                        )
+                      ) {
+                        fail('请在原项目中查看完整研究记录。')
+                        window.scrollTo(0, 0)
+                        return
+                      }
+                      chooseCampaign(result.rolling!.campaign)
+                      show('research')
+                      window.scrollTo(0, 0)
+                    }}
+                  >
+                    查看滚动验证与因子衰减
+                  </button>
+                </div>
+              )}
               {result && (
                 <>
                   <p>

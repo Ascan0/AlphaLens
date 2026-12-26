@@ -56,6 +56,8 @@ def model_names(model):
 def score(x, model):
     a = mining.expand(x, model.get("formulas", []))[:, model["columns"]]
     ok = np.isfinite(a).all(1)
+    if required := model.get("required"):
+        ok &= np.isfinite(x[:, required]).all(1)
     out = np.full(len(x), np.nan)
     a = a[ok]
     if model["algorithm"] == "logistic":
@@ -132,7 +134,7 @@ def estimate(x, y, weights, options, cols):
     return dict(nodes=nodes, depth=options.depth, importance=fit.feature_importances_.tolist())
 
 
-def train(m, end, s, p, opt, uid, progress):
+def train(m, end, s, p, opt, uid, progress, *, window=None):
     if s.cases or s.experiment:
         raise ValueError("请使用规则或全市场训练，案例和其他模型不能充当标签")
     if conflicts(s):
@@ -142,14 +144,24 @@ def train(m, end, s, p, opt, uid, progress):
     # Require label maturity strictly before validation, even for overlapping training windows.
     train_dates = list(range(split - h - 2, 21, -max(5, h)))[::-1]
     test_dates = list(range(split, end - h, h))
+    if window is not None:
+        split, train_dates, test_dates = window
+        if (
+            not train_dates
+            or not test_dates
+            or max(train_dates) + h + 1 >= split
+            or min(test_dates) < split
+            or max(test_dates) + h + 1 > end
+        ):
+            raise ValueError("训练标签越过验证边界或验证尚未到期")
     if len(train_dates) < 4 or len(test_dates) < 2:
         raise ValueError("至少需要 4 个训练日和 2 个到期验证日。请缩短持有期或调整训练占比")
     progress("计算逐日因子和已到期标签")
 
-    def batch(t):
+    def batch(t, exclusions=None):
         eligible = cut(m, t, s)[0]
         x = matrix(m, t)
-        ret, base = outcome(m, t, h, p)
+        ret, base = outcome(m, t, h, p, exclusions=exclusions)
         target = 0 if s.objective == "positive" else base
         return x, ret, target, eligible
 
@@ -201,6 +213,8 @@ def train(m, end, s, p, opt, uid, progress):
         valid_from=m.at(split),
         **state,
     )
+    if window is not None:
+        model["required"] = sorted({0, *opt.columns})
     if opt.mine:
         model["formulas"] = [list(e) for e in formulas]
         report["selected"] = model_names(model)
@@ -208,7 +222,13 @@ def train(m, end, s, p, opt, uid, progress):
     progress("固定模型参数，检验后续交易日")
     periods = []
     for t in test_dates:
-        x, r, target, eligible = batch(t)
+        if window is not None:
+            progress("核对样本外批次 " + m.at(t))
+        exclusions = {} if window is not None else None
+        x, r, target, eligible = batch(t, exclusions)
+        if window is not None:
+            # Compare the same observable universe before ranking. Never filter by future fills.
+            eligible &= np.isfinite(x[:, opt.columns]).all(1)
         scores = score(x, model)
         candidates = np.flatnonzero(eligible & np.isfinite(scores) & np.isfinite(x[:, 0]))
         if control:
@@ -217,10 +237,13 @@ def train(m, end, s, p, opt, uid, progress):
         if not len(candidates):
             continue
 
-        def top(values, candidates=candidates, r=r, target=target):
+        def top(values, candidates=candidates, r=r, target=target, excluded=exclusions):
             ids = candidates[np.argsort(-values[candidates], kind="stable")[: s.count]]
             good = r[ids][np.isfinite(r[ids])]
-            return dict(picked=len(ids), valid=len(good), hits=int((good > target).sum()), net=float(good.sum()))
+            result = dict(picked=len(ids), valid=len(good), hits=int((good > target).sum()), net=float(good.sum()))
+            if excluded is not None:
+                result["excluded"] = {why: int(mask[ids].sum()) for why, mask in excluded.items()}
+            return result
 
         valid = candidates[np.isfinite(r[candidates])]
         corr = float(ic(scores[valid, None], r[valid])[0]) if len(valid) > 1 else None

@@ -128,7 +128,7 @@ def match(m, t, s, weight=None, evidence=None):
     return scores
 
 
-def outcome(m, start, h, plan):
+def outcome(m, start, h, plan, *, exclusions=None):
     # Equal-notional round trip. Benchmark is the median of all eligible tickers.
     a = start + 1
     b = a + h
@@ -139,10 +139,20 @@ def outcome(m, start, h, plan):
     buy = op[a] * (1 + plan.slip / 10000)
     sell = op[b] * (1 - plan.slip / 10000)
     lots = np.floor(np.minimum((amount - plan.floor) / buy, amount / (buy * (1 + plan.fee / 10000))) / m.lots) * m.lots
-    good = tradable(m, a, True) & tradable(m, b, False) & (lots > 0)
+    executable = tradable(m, a, True) & tradable(m, b, False)
+    good = executable & (lots > 0)
     paid = buy * lots + np.maximum(plan.floor, buy * lots * plan.fee / 10000)
     got = sell * lots * (1 - plan.tax / 10000) - np.maximum(plan.floor, sell * lots * plan.fee / 10000)
     net = np.where(good, got / paid - 1, np.nan)
+    if exclusions is not None:
+        observed = m.valid[a] & m.valid[b]
+        excluded = ~np.isfinite(net)
+        exclusions.update(
+            missing=excluded & ~observed,
+            restricted=excluded & observed & ~executable,
+            budget=excluded & executable & ~(lots > 0),
+            other=excluded & good,
+        )
     return net, np.nanmedian(net) if np.any(good) else np.nan
 
 

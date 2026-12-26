@@ -196,7 +196,11 @@ export function Workspace({ open }: { open: (s: string) => void }) {
       suggest('')
     }
   }, [library.ready, library.pid, library.project?.name])
-  const [labSeed, setLabSeed] = useState<{ name: string; columns: number[] }>()
+  const [labSeed, setLabSeed] = useState<{
+    name: string
+    columns: number[]
+    question?: string
+  }>()
   const [assistant, desk] = useState(false)
   const [suggestion, suggest] = useState('')
   const [registry, setRegistry] = useState<Registry>({
@@ -583,6 +587,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
       show(7)
       setSelected('')
       setLabSeed({
+        question,
         name: '方案 ' + path.id + ' · ' + path.name,
         columns: path.columns?.length ? path.columns : a.study.columns,
       })
@@ -1467,6 +1472,7 @@ export function Workspace({ open }: { open: (s: string) => void }) {
               )}
               {tab === 7 && (
                 <Laboratory
+                  project={library.pid}
                   key={labSeed?.name}
                   seed={labSeed}
                   onHint={setHint}

@@ -1,0 +1,91 @@
+.lens .autoLab {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.lens .researchSetup {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  align-items: center;
+  gap: 22px;
+  margin: 18px 0;
+}
+.lens .researchSetup textarea {
+  display: block;
+  margin-top: 7px;
+  width: 100%;
+  resize: vertical;
+  line-height: 1.6;
+}
+.lens .autoLab .resultNote {
+  padding: 16px 18px;
+  margin: 16px 0;
+  border-radius: 12px;
+  background: #eef5ff;
+  color: #213f6f;
+}
+.lens .foldBand {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 20px 0;
+  font-size: 12px;
+  line-height: 1.9;
+}
+.lens .foldBand > div {
+  flex: 1 1 152px;
+  padding: 9px 12px;
+  background: #edf2fa;
+  border-radius: 6px;
+  color: #365880;
+}
+.lens .foldBand > div:last-child {
+  background: #e4f4ee;
+  color: #115c54;
+}
+.lens .windowRecord {
+  border-left: 2px solid #b9cceb;
+  padding-left: 14px;
+  margin: 16px 0;
+  font-size: 14px;
+}
+.lens .icList {
+  max-height: 380px;
+  overflow: auto;
+}
+.lens .icFactor {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) 144px 140px 104px;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.lens .icFactor svg {
+  width: 100%;
+  height: auto;
+}
+.lens .researchReport table {
+  font-size: 13px;
+  white-space: nowrap;
+}
+.lens .researchReport article {
+  margin-top: 18px;
+}
+.lens .researchReport .scroll {
+  overflow: auto;
+  max-width: 100%;
+}
+@media (max-width: 1020px) {
+  .lens .researchSetup {
+    grid-template-columns: 1fr;
+  }
+  .lens .icFactor {
+    grid-template-columns: minmax(0, 1fr) minmax(90px, 36%);
+    gap: 8px;
+  }
+  .lens .autoLab .spread {
+    flex-wrap: wrap;
+  }
+}
